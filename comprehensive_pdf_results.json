@@ -1,0 +1,156 @@
+{
+  "summary": {
+    "total_scenarios": 8,
+    "successful_scenarios": 8,
+    "total_extractions": 2,
+    "total_time": 0.918102502822876,
+    "average_time": 0.1147628128528595
+  },
+  "detailed_results": {
+    "Document Structure": {
+      "keywords": [
+        "文档",
+        "文件",
+        "页面",
+        "章节",
+        "标题",
+        "内容",
+        "版本",
+        "日期"
+      ],
+      "found_entities": [],
+      "extraction_count": 0,
+      "processing_time": 0.24659514427185059,
+      "success_rate": 0.0,
+      "sample_extractions": {}
+    },
+    "Business Entities": {
+      "keywords": [
+        "公司",
+        "企业",
+        "单位",
+        "组织",
+        "机构",
+        "部门",
+        "项目",
+        "产品"
+      ],
+      "found_entities": [],
+      "extraction_count": 0,
+      "processing_time": 0.09269928932189941,
+      "success_rate": 0.0,
+      "sample_extractions": {}
+    },
+    "Financial Information": {
+      "keywords": [
+        "金额",
+        "价格",
+        "费用",
+        "成本",
+        "收入",
+        "支出",
+        "利润",
+        "预算"
+      ],
+      "found_entities": [
+        "金额"
+      ],
+      "extraction_count": 2,
+      "processing_time": 0.09786820411682129,
+      "success_rate": 0.125,
+      "sample_extractions": {
+        "金额": [
+          "8",
+          "0"
+        ]
+      }
+    },
+    "Contact Information": {
+      "keywords": [
+        "电话",
+        "手机",
+        "邮箱",
+        "地址",
+        "联系人",
+        "负责人",
+        "客服"
+      ],
+      "found_entities": [],
+      "extraction_count": 0,
+      "processing_time": 0.09685397148132324,
+      "success_rate": 0.0,
+      "sample_extractions": {}
+    },
+    "Technical Terms": {
+      "keywords": [
+        "系统",
+        "软件",
+        "硬件",
+        "网络",
+        "数据",
+        "信息",
+        "技术",
+        "平台"
+      ],
+      "found_entities": [],
+      "extraction_count": 0,
+      "processing_time": 0.09435892105102539,
+      "success_rate": 0.0,
+      "sample_extractions": {}
+    },
+    "Time & Dates": {
+      "keywords": [
+        "时间",
+        "日期",
+        "年份",
+        "月份",
+        "天数",
+        "期限",
+        "周期",
+        "截止"
+      ],
+      "found_entities": [],
+      "extraction_count": 0,
+      "processing_time": 0.1009678840637207,
+      "success_rate": 0.0,
+      "sample_extractions": {}
+    },
+    "Measurements": {
+      "keywords": [
+        "数量",
+        "个数",
+        "次数",
+        "比例",
+        "百分比",
+        "大小",
+        "尺寸",
+        "重量"
+      ],
+      "found_entities": [],
+      "extraction_count": 0,
+      "processing_time": 0.09552812576293945,
+      "success_rate": 0.0,
+      "sample_extractions": {}
+    },
+    "Status & Actions": {
+      "keywords": [
+        "状态",
+        "情况",
+        "结果",
+        "效果",
+        "完成",
+        "进行",
+        "开始",
+        "结束"
+      ],
+      "found_entities": [],
+      "extraction_count": 0,
+      "processing_time": 0.0932309627532959,
+      "success_rate": 0.0,
+      "sample_extractions": {}
+    }
+  },
+  "entity_distribution": {
+    "金额": 1
+  }
+}

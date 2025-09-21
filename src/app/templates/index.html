@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <title>Flask 文件与关键词上传</title>
+</head>
+<body x-data="{ response: null, keywords: '' }">
+
+    <h1>上传文件并输入关键词</h1>
+
+    <form @submit.prevent="submitForm">
+        <label for="file">选择文件:</label>
+        <input type="file" x-ref="fileInput">
+        <br><br>
+        <label for="keywords">输入关键词 (用逗号分隔):</label>
+        <input type="text" x-model="keywords" placeholder="如: 发票号码, 开票日期">
+        <br><br>
+        <button type="submit">上传并处理</button>
+    </form>
+
+    <div x-show="response">
+        <h3>服务器响应:</h3>
+        <pre x-text="JSON.stringify(response, null, 2)"></pre>
+    </div>
+
+    <script src="https://unpkg.com/alpinejs" defer></script>
+    <script>
+        function submitForm() {
+            const file = this.$refs.fileInput.files[0];
+            if (!file) {
+                alert('请选择一个文件！');
+                return;
+            }
+
+            let formData = new FormData();
+            formData.append('file', file);
+            formData.append('keywords', this.keywords);
+
+            fetch('/upload', {
+                method: 'POST',
+                body: formData
+            })
+            .then(res => res.json())
+            .then(data => {
+                this.response = data;
+            })
+            .catch(error => {
+                this.response = { status: 'error', message: error.message };
+            });
+        }
+    </script>
+</body>
+</html>
