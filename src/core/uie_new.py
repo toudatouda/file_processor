@@ -73,7 +73,8 @@ DEFAULT_CONFIG = {
     # File processing
     'supported_formats': ['.txt', '.pdf', '.jpg', '.jpeg', '.png', '.bmp', '.tiff'],
     'pdf_dpi': 300,
-    'ocr_lang': 'ch'
+    'ocr_lang': 'ch',
+    'uie_model_path': None  # Path to a fine-tuned UIE model
 }
 
 class MemoryManager:
@@ -198,8 +199,14 @@ class ExtractionStrategy(ABC):
         pass
 
     @abstractmethod
-    def extract(self, text: str, schema: List[str]) -> Dict[str, List[str]]:
-        """Extract information from text"""
+    def extract(self, text: str, schema: List[str]) -> Dict[str, List[Dict[str, Any]]]:
+        """
+        Extract information from text.
+
+        Returns:
+            A dictionary where keys are entity types and values are lists of extraction dictionaries.
+            Each extraction dictionary should have: {'text': str, 'confidence': float, 'source': str}
+        """
         pass
 
     @abstractmethod
@@ -224,74 +231,145 @@ class ExtractionStrategy(ABC):
         pass
 
 class UIEExtractionStrategy(ExtractionStrategy):
-    """UIE-based extraction strategy - CPU only"""
+    """UIE-based extraction strategy - CPU only with advanced processing."""
 
     def __init__(self, config: Dict[str, Any]):
         super().__init__(config)
         self.model = None
         self.confidence_threshold = config.get('uie_confidence_threshold', 0.7)
         self.model_name = config.get('uie_model', 'uie-base')
+        self.model_path = config.get('uie_model_path')
+        self.chunk_size = config.get('uie_chunk_size', 512)
+        self.chunk_overlap = config.get('uie_chunk_overlap', 64)
 
     def is_available(self) -> bool:
         """Check if UIE is available"""
         return PADDLE_AVAILABLE
 
     def _initialize(self):
-        """Initialize UIE model - CPU only"""
+        """Initialize UIE model - CPU only. Prioritizes local fine-tuned model."""
         if not PADDLE_AVAILABLE:
             raise ImportError("PaddleNLP not available")
 
-        logger.info(f"🧠 Initializing UIE model: {self.model_name} (CPU only)")
+        # Determine whether to load a local model or a pre-trained one
+        model_to_load = self.model_path if self.model_path and os.path.exists(self.model_path) else self.model_name
+        
+        logger.info(f"🧠 Initializing UIE model from: {model_to_load} (CPU only)")
 
         # Force CPU usage - no GPU dependencies
         self.model = Taskflow(
             'information_extraction',
-            model=self.model_name,
-            device='cpu'  # Explicitly force CPU
+            model=model_to_load,
+            device='cpu',  # Explicitly force CPU
+            max_seq_len=self.chunk_size
         )
 
         logger.info(f"✅ UIE model initialized on CPU")
 
-    def extract(self, text: str, schema: List[str]) -> Dict[str, List[str]]:
-        """Extract using UIE with high-confidence filtering"""
+    def _chunk_text(self, text: str) -> List[str]:
+        """Splits text into overlapping chunks."""
+        if len(text) <= self.chunk_size:
+            return [text]
+        
+        chunks = []
+        start = 0
+        while start < len(text):
+            end = start + self.chunk_size
+            chunks.append(text[start:end])
+            if end >= len(text):
+                break
+            start += (self.chunk_size - self.chunk_overlap)
+        return chunks
+
+    def _is_valid_extraction(self, entity_type: str, text: str) -> bool:
+        """Rule-based validation for extracted text."""
+        if not text:
+            return False
+        
+        financial_entities = ['项目投资', '投资预算', '合同金额', '注册资本', '金额', '项目金额', '建设金额']
+        if entity_type in financial_entities:
+            if not any(char.isdigit() for char in text):
+                logger.warning(f"UIE_VALIDATION: Rejecting '{text}' for financial entity '{entity_type}' (no digits).")
+                return False
+        
+        # Add more rules here as needed, e.g., for dates
+        # if '日期' in entity_type:
+        #     if not re.search(r'\d{4}[-年]', text):
+        #         return False
+
+        return True
+
+    def extract(self, text: str, schema: List[str]) -> Dict[str, List[Dict[str, Any]]]:
+        """
+        Extract using UIE with chunking, batch schema, and post-processing validation.
+        """
         if not self.model or not self._initialized:
             return {}
 
+        # --- 1. Set Batch Schema ---
+        self.model.set_schema(schema)
+        
+        # --- 2. Process Text in Chunks ---
+        text_chunks = self._chunk_text(text)
         all_results = {}
-        try:
-            for key in schema:
-                # Set schema for each keyword and extract
-                self.model.set_schema([key])
-                results = self.model(text)
 
-                if not results or not results[0]:
+        for chunk in text_chunks:
+            try:
+                # Run inference on the chunk
+                chunk_results = self.model(chunk)
+                
+                # The result is a list containing one dictionary
+                if not chunk_results or not chunk_results[0]:
                     continue
+                
+                processed_results = chunk_results[0]
 
-                # Filter results by confidence and clean up
-                if key in results[0]:
-                    high_conf_items = []
-                    for item in results[0][key]:
+                # --- 3. Filter, Validate, and Aggregate Results ---
+                for key, items in processed_results.items():
+                    if key not in schema:
+                        continue
+
+                    if key not in all_results:
+                        all_results[key] = []
+
+                    for item in items:
                         if isinstance(item, dict):
                             confidence = item.get('probability', 0)
                             extracted_text = item.get('text', '').strip()
 
-                            # Quality filters
+                            # Quality and validation filters
                             if (confidence >= self.confidence_threshold and
+                                self._is_valid_extraction(key, extracted_text) and
                                 len(extracted_text) > 1 and
                                 len(extracted_text) < 100 and
-                                not extracted_text in ':：，,。；;'):
-                                high_conf_items.append(extracted_text)
+                                extracted_text not in ':：，,。；;'):
+                                all_results[key].append({
+                                    'text': extracted_text,
+                                    'confidence': confidence,
+                                    'source': self.name
+                                })
+            except Exception as e:
+                logger.warning(f"UIE extraction on chunk failed: {e}")
+                continue
 
-                    if high_conf_items:
-                        all_results[key] = list(set(high_conf_items))
-                else:
-                    logger.info(f"🔍 UIE: Keyword '{key}' not found in extraction results")
+        # --- 4. Deduplicate and Sort Final Results ---
+        final_results = {}
+        for key, items in all_results.items():
+            if not items:
+                continue
+            
+            # Remove duplicates, keeping the one with the highest confidence
+            seen = {}
+            for item in items:
+                if item['text'] not in seen or item['confidence'] > seen[item['text']]['confidence']:
+                    seen[item['text']] = item
+            
+            unique_items = list(seen.values())
+            
+            # Sort by confidence, highest first
+            final_results[key] = sorted(unique_items, key=lambda x: x['confidence'], reverse=True)
 
-            return all_results
-
-        except Exception as e:
-            logger.warning(f"UIE extraction failed: {e}")
-            return {}
+        return final_results
 
     def get_confidence_score(self) -> float:
         """Get confidence score for UIE strategy"""
@@ -312,109 +390,149 @@ class RegexExtractionStrategy(ExtractionStrategy):
         """No initialization needed for regex"""
         pass
 
-    def _build_default_patterns(self) -> Dict[str, List[str]]:
-        """Build default regex patterns for common entities"""
+    def _build_default_patterns(self) -> Dict[str, List[Tuple[str, float]]]:
+        """
+        Build default regex patterns with confidence scores.
+        Returns:
+            A dictionary where keys are entity types and values are lists of (pattern, confidence_score) tuples.
+        """
         return {
-            # Company/Organization patterns
+            # High confidence for specific, structured patterns
+            '统一社会信用代码': [(r'统一社会信用代码[:：]\s*([A-Z0-9]{18})', 0.95)],
+            '发文字号': [(r'\w+\s*〔\d{4}〕\s*\d+\s*号', 0.95)],
+            '日期': [(r'成文日期[:：]\s*(\d{4}年\d{1,2}月\d{1,2}日)', 0.9)],
+
+            # Medium-high confidence for financial data with clear markers
+            '项目投资': [
+                (r'项目总投资为\s*([\d,.]+\s*(?:万?元|亿))', 0.85),
+                (r'投资估算[:：]\s*([\d,.]+\s*(?:万?元|亿))', 0.85),
+                (r'项目投资[:：]\s*([\d,.]+\s*(?:万?元|亿))', 0.8)
+            ],
+            '投资预算': [
+                (r'投资预算[:：]\s*([\d,.]+\s*(?:万?元|亿))', 0.85),
+                (r'投资总额[:：]\s*([\d,.]+\s*(?:万?元|亿))', 0.85),
+                (r'总投资[:：]\s*([\d,.]+\s*(?:万?元|亿))', 0.8)
+            ],
+            '合同金额': [
+                (r'合同金额[:：]\s*([\d,.]+\s*(?:万?元|亿))', 0.85),
+                (r'中标金额[:：]\s*([\d,.]+\s*(?:万?元|亿))', 0.85),
+                (r'成交金额[:：]\s*([\d,.]+\s*(?:万?元|亿))', 0.85)
+            ],
+            '注册资本': [(r'注册资本[:：]\s*([\d,.]+\s*(?:万?元|亿))', 0.85)],
+
+            # Medium confidence for semi-structured data
             '公司名称': [
-                r'公司[名称名][:：]\s*([^\n，,。；;]+)',
-                r'企业[名称名][:：]\s*([^\n，,。；;]+)',
-                r'单位[名称名][:：]\s*([^\n，,。；;]+)'
+                (r'公司[名称名][:：]\s*([^\n，,。；;]+)', 0.75),
+                (r'企业[名称名][:：]\s*([^\n，,。；;]+)', 0.75),
+                (r'单位[名称名][:：]\s*([^\n，,。；;]+)', 0.7)
+            ],
+            '项目金额': [
+                (r'项目总投资为\s*([\d,.]+\s*(?:万?元|亿))', 0.85),
+                (r'投资估算[:：]\s*([\d,.]+\s*(?:万?元|亿))', 0.85),
+                (r'项目投资[:：]\s*([\d,.]+\s*(?:万?元|亿))', 0.8)
             ],
             '项目名称': [
-                r'项目[名称名][:：]\s*([^\n，,。；;]+)',
-                r'工程[名称名][:：]\s*([^\n，,。；;]+)',
-                r'合同[名称名][:：]\s*([^\n，,。；;]+)'
+                (r'项目名称[:：]\s*([^\n，,。；;]+)', 0.8),
+                (r'项目[名称名][:：]\s*([^\n，,。；;]+)', 0.75),
+                (r'工程[名称名][:：]\s*([^\n，,。；;]+)', 0.75)
             ],
-            # New, specific patterns for higher accuracy
-            '项目背景': [
-                r'项目背景\n([\s\S]+?)(?=\n\s*[一二三四五六七八九十]、)' # Capture text until the next numbered section
-            ],
-            '项目投资': [
-                r'项目总投资为\s*([^\n]+)',
-                r'投资估算[:：]\s*([^\n]+)'
+            '项目背景': [(r'项目背景\n([\s\S]+?)(?=\n\s*[一二三四五六七八九十]、)', 0.8)],
+            '建设背景': [(r'项目背景\n([\s\S]+?)(?=\n\s*[一二三四五六七八九十]、)', 0.8)],
+            '建设金额': [
+                (r'项目总投资为\s*([\d,.]+\s*(?:万?元|亿))', 0.85),
+                (r'投资估算[:：]\s*([\d,.]+\s*(?:万?元|亿))', 0.85),
+                (r'项目投资[:：]\s*([\d,.]+\s*(?:万?元|亿))', 0.8)
             ],
             '建设单位': [
-                r'广西来宾广投银海铝业有限责任公司', # Exact match from document
-                r'广西铝业集团有限公司' # Exact match from document
+                (r'广西来宾广投银海铝业有限责任公司', 0.9), # Exact match is high confidence
+                (r'广西铝业集团有限公司', 0.9)
             ],
-            # Person patterns
-            '负责人': [
-                r'负责[人人][:：]\s*([^\n，,。；;]+)',
-                r'联系[人人][:：]\s*([^\n，,。；;]+)',
-                r'项目[经理][:：]\s*([^\n，,。；;]+)',
-                r'法定[代表人][:：]\s*([^\n，,。；;]+)'
+            '招标单位': [
+                (r'招标人[:：]\s*([^\n]+)', 0.75),
+                (r'招标单位[:：]\s*([^\n]+)', 0.75)
             ],
-            # Contact patterns
-            '电话': [
-                r'电话[号码号][:：]\s*([^\n，,。；;]+)',
-                r'联系[电话][:：]\s*([^\n，,。；;]+)',
-                r'手机[号码号][:：]\s*([^\n，,。；;]+)'
+            '中标单位': [
+                (r'中标人[:：]\s*([^\n]+)', 0.75),
+                (r'中标单位[:：]\s*([^\n]+)', 0.75)
             ],
-            '邮箱': [
-                r'邮箱[地址][:：]\s*([^\n，,。；;]+)',
-                r'电子?邮?件?[:：]\s*([^\n，,。；;]+)',
-                r'Email[:：]\s*([^\n，,。；;]+)'
-            ],
-            # Date patterns
-            '日期': [
-                r'日[期号][:：]\s*([^\n，,。；;]+)',
-                r'时[间期][:：]\s*([^\n，,。；;]+)',
-                r'截止[日期][:：]\s*([^\n，,。；;]+)'
-            ],
-            # Amount patterns
-            '金额': [
-                r'金[额数][:：]\s*([^\n，,。；;]+)',
-                r'价格[:：]\s*([^\n，,。；;]+)',
-                r'费用[:：]\s*([^\n，,。；;]+)',
-                r'[¥￥]\s*([0-9,，.。]+)'
-            ],
-            # ID patterns
-            '证件号': [
-                r'证件[号码][:：]\s*([^\n，,。；;]+)',
-                r'身份?[证]?[号码][:：]\s*([^\n，,。；;]+)',
-                r'营业?执照?[号码][:：]\s*([^\n，,。；;]+)'
-            ]
         }
 
-    def extract(self, text: str, schema: List[str]) -> Dict[str, List[str]]:
-        """Extract using regex patterns"""
+    def _is_valid_match(self, entity_type: str, match_text: str) -> bool:
+        """Validate if a regex match is plausible for the given entity type."""
+        
+        financial_entities = ['项目投资', '投资预算', '合同金额', '注册资本', '金额', '项目金额']
+        if entity_type in financial_entities:
+            if match_text in ['公司', '集团', '单位', '企业']:
+                logger.warning(f"REGEX_VALIDATION: Rejecting '{match_text}' for financial entity '{entity_type}'.")
+                return False
+            if not any(char.isdigit() for char in match_text):
+                logger.warning(f"REGEX_VALIDATION: Rejecting '{match_text}' for financial entity '{entity_type}' (no digits).")
+                return False
+            return True
+
+        descriptive_entities = ['项目背景', '采购内容', '项目名称', '建设背景']
+        if entity_type in descriptive_entities:
+            if match_text.isdigit():
+                logger.warning(f"REGEX_VALIDATION: Rejecting '{match_text}' for descriptive entity '{entity_type}' (is digit).")
+                return False
+            if match_text in ['公司', '集团', '单位', '企业']:
+                logger.warning(f"REGEX_VALIDATION: Rejecting '{match_text}' for descriptive entity '{entity_type}'.")
+                return False
+            if len(match_text) < 3:
+                logger.warning(f"REGEX_VALIDATION: Rejecting '{match_text}' for descriptive entity '{entity_type}' (too short).")
+                return False
+            return True
+        return True
+
+    def extract(self, text: str, schema: List[str]) -> Dict[str, List[Dict[str, Any]]]:
+        """Extract using regex patterns and return detailed results with confidence scores."""
         logger.info(f"🔍 REGEX: Starting regex extraction for {len(schema)} keywords: {schema}")
         results = {}
 
         for entity_type in schema:
-            logger.info(f"🔍 REGEX: Processing keyword: '{entity_type}'")
+            all_matches = []
+            
+            # Predefined, scored patterns
             patterns = self.patterns.get(entity_type, [])
-
-            # Also create dynamic pattern for the exact keyword
-            dynamic_pattern = rf'{re.escape(entity_type)}[:：]?\s*([^\n，,。；;]+)'
-            patterns = patterns + [dynamic_pattern]
-            logger.info(f"🔍 REGEX: Using {len(patterns)} patterns for '{entity_type}'")
-
-            matches = []
-            for pattern in patterns:
+            for pattern, confidence in patterns:
                 found_matches = re.findall(pattern, text, re.IGNORECASE)
-                logger.info(f"🔍 REGEX: Pattern '{pattern}' found {len(found_matches)} matches")
                 for match in found_matches:
-                    # Clean the extracted text
                     cleaned = match.strip()
-                    # Remove trailing punctuation
                     cleaned = re.sub(r'[，,。；;：:]$', '', cleaned)
-                    if cleaned and len(cleaned) > 0:
-                        matches.append(cleaned)
+                    if cleaned:
+                        all_matches.append({'text': cleaned, 'confidence': confidence, 'source': self.name})
 
-            if matches:
-                # Remove duplicates while preserving order
-                seen = set()
-                unique_matches = []
-                for match in matches:
-                    if match not in seen:
-                        seen.add(match)
-                        unique_matches.append(match)
-                results[entity_type] = unique_matches
-                logger.info(f"🔍 REGEX: Found {len(unique_matches)} results for '{entity_type}': {unique_matches}")
-            else:
-                logger.info(f"🔍 REGEX: No matches found for '{entity_type}'")
+            # Dynamic, lower-confidence pattern
+            dynamic_pattern = rf'{re.escape(entity_type)}[:：]?\s*([^\n，,。；;]+)'
+            found_matches = re.findall(dynamic_pattern, text, re.IGNORECASE)
+            for match in found_matches:
+                cleaned = match.strip()
+                cleaned = re.sub(r'[，,。；;：:]$', '', cleaned)
+                if cleaned:
+                    all_matches.append({'text': cleaned, 'confidence': 0.6, 'source': f'{self.name}_dynamic'})
+
+            if not all_matches:
+                continue
+
+            # Validate and filter matches
+            validated_matches = []
+            for match in all_matches:
+                if self._is_valid_match(entity_type, match['text']):
+                    validated_matches.append(match)
+                else:
+                    logger.info(f"🔍 REGEX: Match '{match['text']}' for '{entity_type}' rejected by validation.")
+
+            if validated_matches:
+                # Remove duplicates, keeping the one with the highest confidence
+                seen = {}
+                for match in validated_matches:
+                    if match['text'] not in seen or match['confidence'] > seen[match['text']]['confidence']:
+                        seen[match['text']] = match
+                
+                unique_matches = list(seen.values())
+                # Sort by confidence
+                results[entity_type] = sorted(unique_matches, key=lambda x: x['confidence'], reverse=True)
+                logger.info(f"🔍 REGEX: Found {len(unique_matches)} valid results for '{entity_type}'")
 
         logger.info(f"🔍 REGEX: Final regex results keys: {list(results.keys())}")
         return results
@@ -437,7 +555,7 @@ class FallbackExtractionStrategy(ExtractionStrategy):
         """No initialization needed"""
         pass
 
-    def extract(self, text: str, schema: List[str]) -> Dict[str, List[str]]:
+    def extract(self, text: str, schema: List[str]) -> Dict[str, List[Dict[str, Any]]]:
         """Basic fallback extraction"""
         results = {}
 
@@ -460,10 +578,14 @@ class FallbackExtractionStrategy(ExtractionStrategy):
                         after_keyword = re.sub(r'^[:：\s]+', '', after_keyword)
                         # Take reasonable length
                         if len(after_keyword) > 1 and len(after_keyword) < 100:
-                            relevant_sentences.append(after_keyword)
+                            relevant_sentences.append({
+                                'text': after_keyword,
+                                'confidence': 0.5,
+                                'source': self.name
+                            })
 
             if relevant_sentences:
-                results[entity_type] = list(set(relevant_sentences))
+                results[entity_type] = relevant_sentences
 
         return results
 
@@ -565,7 +687,7 @@ class OCRTextExtractor(TextExtractor):
         try:
             file_extension = Path(file_path).suffix.lower()
 
-            if file_extension in ['.pdf']:
+            if file_extension == '.pdf':
                 return self._extract_pdf_with_ocr(file_path)
             elif file_extension in ['.jpg', '.jpeg', '.png', '.bmp', '.tiff']:
                 return self._extract_image_with_ocr(file_path)
@@ -909,80 +1031,75 @@ class UIEProcessor:
         logger.info(f"🔍 ACCEPTED: Text appears meaningful (ratio: {meaningful_ratio:.2f})")
         return True
 
-    def _extract_information(self, text: str, schema: List[str]) -> Dict[str, List[str]]:
-        """Extract information using available strategies"""
-        logger.info(f"🎯 EXTRACTION: Starting extraction for schema: {schema}")
-        logger.info(f"🎯 EXTRACTION: Schema length: {len(schema)}")
-        logger.info(f"🎯 EXTRACTION: Schema items: {schema}")
-
-        # Check memory periodically
+    def _extract_information(self, text: str, schema: List[str]) -> Dict[str, List[Dict[str, Any]]]:
+        """
+        Run all available strategies and fuse the results for the best possible extraction.
+        """
+        logger.info(f"🎯 FUSION_EXTRACTION: Starting for schema: {schema}")
         self.memory_manager.cleanup()
 
-        # Get available strategies
-        available_strategies = self.resource_manager.get_available_strategies()
-        logger.info(f"🎯 EXTRACTION: Available strategies: {[s.name for s in available_strategies]}")
-
-        if not available_strategies:
-            logger.warning("⚠️ No extraction strategies available")
-            return {}
-
-        # Try strategies in priority order
-        all_results = {}
-        successful_strategies = []
-
-        logger.info(f"🎯 EXTRACTION: Starting strategy loop for {len(schema)} entities")
-
-        for strategy in available_strategies:
+        # --- Step 1: Gather results from all available strategies ---
+        strategy_results = {}
+        for strategy in self.resource_manager.get_available_strategies():
             try:
-                logger.info(f"🧠 Trying {strategy.name} extraction strategy...")
-
-                # Extract using this strategy
-                strategy_results = strategy.extract(text, schema)
-
-                if strategy_results:
-                    successful_strategies.append(strategy.name)
-
-                    # Merge results - prefer earlier strategies
-                    for key, values in strategy_results.items():
-                        if key not in all_results and values:  # Only add if not already found
-                            all_results[key] = values
-                            logger.debug(f"  📌 Found {key}: {values}")
-
-                # If we found all requested entities, stop
-                if len(all_results) == len(schema):
-                    logger.info(f"✅ All entities found using {strategy.name}")
-                    break
-
+                logger.info(f"🧠 Running {strategy.name} strategy...")
+                strategy_results[strategy.name] = strategy.extract(text, schema)
             except Exception as e:
-                logger.warning(f"⚠️ {strategy.name} strategy failed: {e}")
+                logger.error(f"⚠️ {strategy.name} strategy failed: {e}")
+                strategy_results[strategy.name] = {}
+        
+        # --- Step 2: Fuse the results ---
+        final_results = {}
+        for key in schema:
+            logger.info(f"--- Fusing results for keyword: '{key}' ---")
+            candidates = []
+            
+            # Collect and log all candidates for the current key
+            for strategy_name, results in strategy_results.items():
+                if key in results:
+                    logger.info(f"  Candidates from {strategy_name}: {results[key]}")
+                    candidates.extend(results[key])
+            
+            if not candidates:
+                logger.info(f"  No candidates found for '{key}'.")
                 continue
 
-        logger.info(f"✅ EXTRACTION: Complete using strategies: {successful_strategies}")
-        logger.info(f"✅ EXTRACTION: Found {len(all_results)}/{len(schema)} entity types")
-        logger.info(f"✅ EXTRACTION: Final results keys: {list(all_results.keys())}")
+            # Sort candidates by confidence score, highest first
+            sorted_candidates = sorted(candidates, key=lambda x: x['confidence'], reverse=True)
+            
+            # --- Fusion Logic ---
+            best_candidate = sorted_candidates[0]
+            
+            logger.info(f"  Best candidate for '{key}' is from '{best_candidate['source']}' with score {best_candidate['confidence']:.2f} and text '{best_candidate['text']}'")
 
-        # Detailed breakdown of what was found
-        for entity_type, results in all_results.items():
-            logger.info(f"✅ EXTRACTION: '{entity_type}' -> {len(results)} results: {results}")
+            final_results[key] = [best_candidate]
 
-        # Check which entities were NOT found
-        missing_entities = set(schema) - set(all_results.keys())
-        if missing_entities:
-            logger.warning(f"⚠️ EXTRACTION: Missing entities: {missing_entities}")
-        else:
-            logger.info(f"✅ EXTRACTION: All entities found successfully!")
+        logger.info(f"✅ FUSION_EXTRACTION: Complete. Found {len(final_results)}/{len(schema)} entity types.")
+        return final_results
 
-        return all_results
-
-    def _compile_results(self, file_path: str, text: str, extraction_results: Dict[str, List[str]], start_time: float, requested_keywords: List[str]) -> Dict[str, Any]:
-        """Compile final results"""
+    def _compile_results(self, file_path: str, text: str, extraction_results: Dict[str, List[Dict[str, Any]]], start_time: float, requested_keywords: List[str]) -> Dict[str, Any]:
+        """Compile final results, simplifying the detailed extraction data for the final output."""
         logger.info(f"📊 COMPILATION: Starting result compilation")
-        logger.info(f"📊 COMPILATION: extraction_results keys: {list(extraction_results.keys())}")
-        logger.info(f"📊 COMPILATION: extraction_results content: {extraction_results}")
+
+        # Simplify the extraction results to just a list of strings for the final JSON
+        simplified_results = {}
+        for key, detailed_matches in extraction_results.items():
+            # Get the text from each dict and remove duplicates
+            seen = set()
+            unique_texts = []
+            if detailed_matches:
+                for match in detailed_matches:
+                    if match['text'] not in seen:
+                        seen.add(match['text'])
+                        unique_texts.append(match['text'])
+            simplified_results[key] = unique_texts
+
+        # Ensure all requested keywords are present in the final output, even if no results were found
+        final_output = {key: simplified_results.get(key, []) for key in requested_keywords}
 
         # Calculate statistics
-        total_entities = len(extraction_results)
-        total_extractions = sum(len(values) for values in extraction_results.values())
+        total_entities = len(final_output)
+        total_extractions = sum(len(values) for values in final_output.values())
         requested_count = len(requested_keywords) if requested_keywords else 0
 
         # Get memory stats
@@ -991,7 +1108,7 @@ class UIEProcessor:
         result = {
             'file_path': file_path,
             'full_text': text[:1000] + "..." if len(text) > 1000 else text,
-            'extracted_info': extraction_results,
+            'extracted_info': final_output,
             'processing_time': time.time() - start_time,
             'statistics': {
                 'text_length': len(text),
@@ -1000,13 +1117,10 @@ class UIEProcessor:
                 'success_rate': (total_entities / requested_count) if requested_count > 0 else 0
             },
             'memory_stats': memory_stats,
-            'strategies_used': [],  # Will be populated by extraction process
-            'extraction_method': 'strategy_based'
+            'extraction_method': 'fusion_based'
         }
 
         logger.info(f"📊 COMPILATION: Final result created with {total_entities} entities")
-        logger.info(f"📊 COMPILATION: Final extracted_info keys: {list(result['extracted_info'].keys())}")
-
         return result
 
     def get_system_status(self) -> Dict[str, Any]:

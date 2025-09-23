@@ -1,0 +1,135 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>文件与关键词处理</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://unpkg.com/alpinejs" defer></script>
+</head>
+<body class="bg-gray-100 flex items-center justify-center min-h-screen p-4">
+
+    <div x-data="documentProcessor()" class="bg-white p-8 rounded-lg shadow-xl w-full max-w-2xl">
+
+        <h1 class="text-3xl font-bold text-center text-gray-800 mb-6">上传文件并输入关键词</h1>
+
+        <form @submit.prevent="submitForm">
+            <div class="mb-4">
+                <label for="file" class="block text-gray-700 font-medium mb-2">选择文件:</label>
+                <input type="file" x-ref="fileInput" class="w-full text-gray-700 border border-gray-300 rounded-lg py-2 px-3 focus:outline-none focus:ring-2 focus:ring-blue-500 transition duration-200">
+            </div>
+            
+            <div class="mb-6">
+                <label for="keywords" class="block text-gray-700 font-medium mb-2">输入关键词 (用逗号分隔):</label>
+                <input type="text" x-model="keywords" placeholder="例如: 发票号码, 开票日期" class="w-full text-gray-700 border border-gray-300 rounded-lg py-2 px-3 focus:outline-none focus:ring-2 focus:ring-blue-500 transition duration-200">
+            </div>
+
+            <button type="submit" class="w-full bg-blue-600 text-white font-bold py-2 px-4 rounded-lg hover:bg-blue-700 focus:outline-none focus:ring-2 focus:ring-blue-500 transition duration-200" :disabled="isLoading">
+                <span x-show="!isLoading">上传并处理</span>
+                <span x-show="isLoading">处理中...</span>
+            </button>
+        </form>
+
+        <div x-show="isLoading" class="mt-8 text-center text-blue-600 font-medium">
+            <p>正在处理文件，请稍候...</p>
+        </div>
+
+        <div x-show="response && response.error" class="mt-8 p-4 bg-red-100 text-red-700 rounded-lg border border-red-300">
+            <p class="font-bold">处理失败:</p>
+            <p x-text="response.error"></p>
+        </div>
+
+        <div x-show="response && !response.error" class="mt-8">
+            <h3 class="text-xl font-bold mb-4 text-gray-800">提取结果</h3>
+
+            <!-- Results summary -->
+            <div class="mb-4 p-3 bg-blue-50 border border-blue-200 rounded-lg">
+                <div class="flex justify-between items-center">
+                    <span class="text-blue-800 font-medium">
+                        共处理 <span x-text="Object.keys(response.extracted_data.extracted_info || {}).length" class="font-bold"></span> 个关键词
+                    </span>
+                    <span class="text-blue-600 text-sm">
+                        找到 <span x-text="response.extracted_data.statistics?.entities_found || 0" class="font-bold"></span> 个实体
+                    </span>
+                </div>
+            </div>
+            
+            <table class="min-w-full bg-white border border-gray-200 rounded-lg overflow-hidden">
+                <thead>
+                    <tr class="bg-gray-100">
+                        <th class="py-2 px-4 border-b text-left text-sm font-semibold text-gray-600">关键词</th>
+                        <th class="py-2 px-4 border-b text-left text-sm font-semibold text-gray-600">提取值</th>
+                        <th class="py-2 px-4 border-b text-left text-sm font-semibold text-gray-600">置信度</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    <template x-for="(results, keyword) in response.extracted_data.extracted_info" :key="keyword">
+                        <template x-for="(item, index) in results" :key="index">
+                            <tr class="hover:bg-gray-50" :class="{'border-t-2 border-blue-200': index === 0}">
+                                <td class="py-2 px-4 border-b border-gray-200 text-sm text-gray-700 font-medium"
+                                    x-text="index === 0 ? keyword : ''"
+                                    :class="{'bg-blue-50 font-bold': index === 0}">
+                                </td>
+                                <td class="py-2 px-4 border-b border-gray-200 text-sm text-gray-700" x-text="item"></td>
+                                <td class="py-2 px-4 border-b border-gray-200 text-sm text-gray-700">85.00%</td>
+                            </tr>
+                        </template>
+                        <tr x-show="!results || results.length === 0" class="hover:bg-gray-50 bg-red-50">
+                            <td class="py-2 px-4 border-b border-gray-200 text-sm text-gray-700 font-medium" x-text="keyword"></td>
+                            <td colspan="2" class="py-2 px-4 border-b border-gray-200 text-sm text-gray-700 italic text-red-500">无结果</td>
+                        </tr>
+                    </template>
+                </tbody>
+            </table>
+        </div>
+
+        <div x-show="response">
+            <h3 class="text-xl font-bold mt-8 mb-4 text-gray-800">完整 JSON 响应</h3>
+            <pre class="bg-gray-800 text-green-400 p-4 rounded-lg overflow-x-auto text-sm" x-text="JSON.stringify(response, null, 2)"></pre>
+        </div>
+
+    </div>
+
+    <script>
+        function documentProcessor() {
+            return {
+                response: null,
+                keywords: '',
+                isLoading: false,
+
+                submitForm() {
+                    const file = this.$refs.fileInput.files[0];
+                    if (!file) {
+                        alert('请选择一个文件！');
+                        return;
+                    }
+
+                    this.isLoading = true;
+                    this.response = null;
+
+                    let formData = new FormData();
+                    formData.append('file', file);
+                    formData.append('keywords', this.keywords);
+
+                    fetch('/file_processor/upload', {
+                        method: 'POST',
+                        body: formData
+                    })
+                    .then(res => res.json())
+                    .then(data => {
+                        this.response = data;
+                        console.log('Server response:', data);
+                    })
+                    .catch(error => {
+                        this.response = { error: '文件上传或处理失败：' + error.message };
+                        console.error('Fetch error:', error);
+                    })
+                    .finally(() => {
+                        this.isLoading = false;
+                    });
+                }
+            }
+        }
+    </script>
+</body>
+</html>

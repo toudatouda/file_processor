@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Application Portal</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+</head>
+<body class="bg-gray-100">
+    <div class="container mx-auto px-4 py-8">
+        <h1 class="text-4xl font-bold text-center text-gray-800 mb-8">Welcome to the App Portal</h1>
+        
+        <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+            {% for app in apps %}
+            <a href="{{ app.url }}" class="block p-6 bg-white rounded-lg shadow-lg hover:shadow-xl transition-shadow duration-300">
+                <h2 class="text-2xl font-semibold text-gray-900 mb-2">{{ app.name }}</h2>
+                <p class="text-gray-600">{{ app.description }}</p>
+            </a>
+            {% endfor %}
+            
+            <!-- Placeholder for a new app -->
+            <div class="p-6 bg-white rounded-lg border-2 border-dashed border-gray-300 text-center flex items-center justify-center">
+                <span class="text-gray-500">Add a new app here...</span>
+            </div>
+        </div>
+    </div>
+</body>
+</html>
