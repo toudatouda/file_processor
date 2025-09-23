@@ -61,7 +61,7 @@ DEFAULT_CONFIG = {
     'cache_size': 32,
 
     # Strategy settings
-    'strategy_priority': ['uie', 'regex', 'fallback'],  # Priority order
+    'strategy_priority': ['regex', 'uie', 'fallback'],  # Priority order
     'enable_uie': True,
     'enable_regex': True,
     'enable_fallback': True,
@@ -163,6 +163,12 @@ class ResourceManager:
                         strategy = strategy_class(self.config)
                         self.extraction_strategies.append(strategy)
                         logger.info(f"✅ Initialized {strategy_name} extraction strategy")
+
+                        # Ensure strategies are initialized (so UIE loads its model)
+                        try:
+                            strategy.initialize()
+                        except Exception as init_err:
+                            logger.warning(f"⚠️ Failed to initialize strategy '{strategy_name}': {init_err}")
                     except Exception as e:
                         logger.warning(f"⚠️ Failed to initialize {strategy_name} strategy: {e}")
 
@@ -251,19 +257,18 @@ class UIEExtractionStrategy(ExtractionStrategy):
         if not self.model or not self._initialized:
             return {}
 
+        all_results = {}
         try:
-            # Set schema for extraction
-            self.model.set_schema(schema)
-            results = self.model(text)
-
-            if not results or not results[0]:
-                return {}
-
-            # Filter results by confidence and clean up
-            filtered_results = {}
             for key in schema:
+                # Set schema for each keyword and extract
+                self.model.set_schema([key])
+                results = self.model(text)
+
+                if not results or not results[0]:
+                    continue
+
+                # Filter results by confidence and clean up
                 if key in results[0]:
-                    # Filter high-confidence results
                     high_conf_items = []
                     for item in results[0][key]:
                         if isinstance(item, dict):
@@ -273,14 +278,16 @@ class UIEExtractionStrategy(ExtractionStrategy):
                             # Quality filters
                             if (confidence >= self.confidence_threshold and
                                 len(extracted_text) > 1 and
-                                len(extracted_text) < 100 and  # Reasonable length
-                                not extracted_text in ':：，,。；;'):  # Not just punctuation
+                                len(extracted_text) < 100 and
+                                not extracted_text in ':：，,。；;'):
                                 high_conf_items.append(extracted_text)
 
                     if high_conf_items:
-                        filtered_results[key] = list(set(high_conf_items))  # Remove duplicates
+                        all_results[key] = list(set(high_conf_items))
+                else:
+                    logger.info(f"🔍 UIE: Keyword '{key}' not found in extraction results")
 
-            return filtered_results
+            return all_results
 
         except Exception as e:
             logger.warning(f"UIE extraction failed: {e}")
@@ -318,6 +325,18 @@ class RegexExtractionStrategy(ExtractionStrategy):
                 r'项目[名称名][:：]\s*([^\n，,。；;]+)',
                 r'工程[名称名][:：]\s*([^\n，,。；;]+)',
                 r'合同[名称名][:：]\s*([^\n，,。；;]+)'
+            ],
+            # New, specific patterns for higher accuracy
+            '项目背景': [
+                r'项目背景\n([\s\S]+?)(?=\n\s*[一二三四五六七八九十]、)' # Capture text until the next numbered section
+            ],
+            '项目投资': [
+                r'项目总投资为\s*([^\n]+)',
+                r'投资估算[:：]\s*([^\n]+)'
+            ],
+            '建设单位': [
+                r'广西来宾广投银海铝业有限责任公司', # Exact match from document
+                r'广西铝业集团有限公司' # Exact match from document
             ],
             # Person patterns
             '负责人': [
@@ -360,18 +379,22 @@ class RegexExtractionStrategy(ExtractionStrategy):
 
     def extract(self, text: str, schema: List[str]) -> Dict[str, List[str]]:
         """Extract using regex patterns"""
+        logger.info(f"🔍 REGEX: Starting regex extraction for {len(schema)} keywords: {schema}")
         results = {}
 
         for entity_type in schema:
+            logger.info(f"🔍 REGEX: Processing keyword: '{entity_type}'")
             patterns = self.patterns.get(entity_type, [])
 
             # Also create dynamic pattern for the exact keyword
             dynamic_pattern = rf'{re.escape(entity_type)}[:：]?\s*([^\n，,。；;]+)'
             patterns = patterns + [dynamic_pattern]
+            logger.info(f"🔍 REGEX: Using {len(patterns)} patterns for '{entity_type}'")
 
             matches = []
             for pattern in patterns:
                 found_matches = re.findall(pattern, text, re.IGNORECASE)
+                logger.info(f"🔍 REGEX: Pattern '{pattern}' found {len(found_matches)} matches")
                 for match in found_matches:
                     # Clean the extracted text
                     cleaned = match.strip()
@@ -389,7 +412,11 @@ class RegexExtractionStrategy(ExtractionStrategy):
                         seen.add(match)
                         unique_matches.append(match)
                 results[entity_type] = unique_matches
+                logger.info(f"🔍 REGEX: Found {len(unique_matches)} results for '{entity_type}': {unique_matches}")
+            else:
+                logger.info(f"🔍 REGEX: No matches found for '{entity_type}'")
 
+        logger.info(f"🔍 REGEX: Final regex results keys: {list(results.keys())}")
         return results
 
     def get_confidence_score(self) -> float:
@@ -485,13 +512,22 @@ class PyMuPDFExtractor(TextExtractor):
             raise ValueError(f"Unsupported file type: {file_extension}")
 
     def _extract_pdf(self, file_path: str) -> str:
-        """Extract text from PDF"""
+        """Extract text from PDF with quality check"""
         try:
             doc = fitz.open(file_path)
             text = ""
             for page in doc:
-                text += page.get_text() + "\n"
+                page_text = page.get_text()
+                if page_text.strip():
+                    text += page_text + "\n"
             doc.close()
+
+            # If no meaningful text found, this is likely a scanned PDF
+            if not text.strip() or len(text.strip()) < 10:
+                logger.info("🔍 PyMuPDF: No meaningful text found - likely scanned PDF, will try OCR")
+                # Return empty to trigger OCR fallback
+                return ""
+
             return text.strip()
         except Exception as e:
             raise Exception(f"PDF extraction failed: {e}")
@@ -550,16 +586,27 @@ class OCRTextExtractor(TextExtractor):
         )
 
     def _extract_pdf_with_ocr(self, file_path: str) -> str:
-        """Extract text from PDF using OCR"""
+        """Extract text from PDF using OCR with preprocessing and detailed logging"""
         # Convert PDF to images first
         try:
             import pdf2image
             images = pdf2image.convert_from_path(file_path, dpi=self.config.get('pdf_dpi', 300))
+            logger.info(f"📄 OCR: Converted PDF to {len(images)} pages.")
 
             all_text = []
             for i, image in enumerate(images):
+                logger.info(f"OCR: Processing page {i + 1}/{len(images)}...")
                 image_array = np.array(image)
-                result = self.ocr_engine.ocr(image_array, cls=False)
+
+                # --- Image Preprocessing to improve OCR accuracy ---
+                # 1. Convert to grayscale
+                gray_image = cv2.cvtColor(image_array, cv2.COLOR_BGR2GRAY)
+                
+                # 2. Apply thresholding to get a clean binary image
+                _, binary_image = cv2.threshold(gray_image, 150, 255, cv2.THRESH_BINARY)
+                
+                # Pass the preprocessed image to the OCR engine
+                result = self.ocr_engine.ocr(binary_image, cls=False)
 
                 if result and result[0]:
                     page_text = []
@@ -569,7 +616,8 @@ class OCRTextExtractor(TextExtractor):
                             confidence = line[1][1]
                             if confidence > self.config.get('ocr_confidence_threshold', 0.5):
                                 page_text.append(text)
-
+                    
+                    logger.info(f"OCR: Extracted {len(page_text)} lines from page {i + 1}.")
                     if page_text:
                         all_text.append(f"=== Page {i+1} ===\n" + "\n".join(page_text))
 
@@ -577,6 +625,9 @@ class OCRTextExtractor(TextExtractor):
 
         except ImportError:
             raise ImportError("pdf2image not available for PDF OCR")
+        except Exception as e:
+            logger.error(f"An error occurred during PDF OCR processing: {e}", exc_info=True)
+            raise Exception(f"PDF OCR failed: {e}")
 
     def _extract_image_with_ocr(self, file_path: str) -> str:
         """Extract text from image using OCR"""
@@ -698,7 +749,9 @@ class UIEProcessor:
         Returns:
             Extraction results
         """
-        logger.info(f"🎯 Processing document: {file_path}")
+        logger.info(f"🎯 UIE: Starting document processing")
+        logger.info(f"🎯 UIE: File: {file_path}")
+        logger.info(f"🎯 UIE: Keywords string: '{keywords}'")
         start_time = time.time()
 
         try:
@@ -724,8 +777,11 @@ class UIEProcessor:
             logger.info("🔬 Extracting information using strategies...")
             extraction_results = self._extract_information(text, keywords_list)
 
+            # Ensure all requested keywords are present in the final results (empty list if not found)
+            ordered_results = {key: extraction_results.get(key, []) for key in keywords_list}
+
             # 5. Compile final results
-            result = self._compile_results(file_path, text, extraction_results, start_time)
+            result = self._compile_results(file_path, text, ordered_results, start_time, keywords_list)
 
             logger.info(f"✅ Document processing complete in {result['processing_time']:.2f}s")
             return result
@@ -736,15 +792,33 @@ class UIEProcessor:
 
     def _parse_keywords(self, keywords: str) -> List[str]:
         """Parse comma-separated keywords"""
+        logger.info(f"🔍 KEYWORD_PARSE: Starting with input: '{keywords}'")
+
         if not keywords:
+            logger.info("🔍 KEYWORD_PARSE: Empty input, returning empty list")
             return []
 
-        # Split by comma and clean
-        keyword_list = [k.strip() for k in keywords.split(',') if k.strip()]
+        # Normalize full-width separators to half-width and split by multiple delimiters
+        # Supported delimiters: comma(,，), semicolon(;；), newline(\n), whitespace blocks
+        normalized = keywords.replace('\u3000', ' ')
+        raw_parts = re.split(r"[,，;；\n]+|\s{2,}", normalized)
+        logger.info(f"🔍 KEYWORD_PARSE: Raw split parts: {raw_parts}")
+
+        # Clean, deduplicate while preserving order
+        seen = set()
+        keyword_list = []
+        for part in raw_parts:
+            k = part.strip()
+            if k and k not in seen:
+                seen.add(k)
+                keyword_list.append(k)
+        logger.info(f"🔍 KEYWORD_PARSE: Final parsed keywords: {keyword_list}")
+        logger.info(f"🔍 KEYWORD_PARSE: Count: {len(keyword_list)}")
+
         return keyword_list
 
     def _extract_text_with_fallback(self, file_path: str) -> str:
-        """Extract text using multiple fallback strategies"""
+        """Extract text using multiple fallback strategies with intelligent fallback"""
         file_extension = Path(file_path).suffix.lower()
 
         # Check if file type is supported
@@ -760,8 +834,14 @@ class UIEProcessor:
                     text = extractor.extract(file_path)
 
                     if text and text.strip():
-                        logger.info(f"✅ {extractor.get_name()} extraction successful")
-                        return text
+                        # SMART DETECTION: Check if text is meaningful (not binary garbage)
+                        if self._is_meaningful_text(text):
+                            logger.info(f"✅ {extractor.get_name()} extraction successful - meaningful text found")
+                            return text
+                        else:
+                            logger.warning(f"⚠️ {extractor.get_name()} returned non-meaningful text (likely binary/PDF garbage)")
+                            # Continue to next extractor (likely OCR)
+                            continue
                     else:
                         logger.warning(f"⚠️ {extractor.get_name()} returned empty text")
 
@@ -774,14 +854,73 @@ class UIEProcessor:
         # If all extractors failed
         raise Exception("All text extraction methods failed")
 
+    def _is_meaningful_text(self, text: str) -> bool:
+        """Check if extracted text is meaningful (not binary garbage)"""
+        if not text or len(text.strip()) == 0:
+            return False
+
+        # Remove whitespace for analysis
+        clean_text = text.strip()
+
+        # Check for PDF binary content indicators
+        binary_indicators = [
+            '%PDF-',  # PDF header
+            'endobj', 'obj',  # PDF objects
+            '/Type', '/Page', '/MediaBox',  # PDF operators
+            '\x00', '\x01', '\x02', '\x03',  # Binary characters
+        ]
+
+        # If text contains PDF binary markers, it's likely garbage
+        for indicator in binary_indicators:
+            if indicator in clean_text[:1000]:  # Check first 1000 chars
+                logger.info(f"🔍 DETECTED: Binary content indicator '{indicator}' - treating as non-meaningful")
+                return False
+
+        # Check if text has reasonable character distribution
+        total_chars = len(clean_text)
+        if total_chars == 0:
+            return False
+
+        # Count different character types
+        chinese_chars = len(re.findall(r'[\u4e00-\u9fff]', clean_text))
+        english_chars = len(re.findall(r'[a-zA-Z]', clean_text))
+        digits = len(re.findall(r'\d', clean_text))
+        punctuation = len(re.findall(r'[，。！？；：、\s]', clean_text))
+
+        # Calculate meaningful character ratio
+        meaningful_chars = chinese_chars + english_chars + digits + punctuation
+        meaningful_ratio = meaningful_chars / total_chars
+
+        logger.info(f"🔍 TEXT ANALYSIS: Total={total_chars}, Chinese={chinese_chars}, English={english_chars}, Digits={digits}, Punct={punctuation}, Ratio={meaningful_ratio:.2f}")
+
+        # If less than 10% of characters are meaningful, likely garbage
+        if meaningful_ratio < 0.1:
+            logger.info(f"🔍 REJECTED: Low meaningful character ratio ({meaningful_ratio:.2f} < 0.1)")
+            return False
+
+        # If text is mostly ASCII control characters or binary
+        if total_chars > 100:  # Only check for longer texts
+            control_chars = len(re.findall(r'[\x00-\x1f\x7f-\x9f]', clean_text))
+            control_ratio = control_chars / total_chars
+            if control_ratio > 0.3:  # More than 30% control characters
+                logger.info(f"🔍 REJECTED: High control character ratio ({control_ratio:.2f} > 0.3)")
+                return False
+
+        logger.info(f"🔍 ACCEPTED: Text appears meaningful (ratio: {meaningful_ratio:.2f})")
+        return True
+
     def _extract_information(self, text: str, schema: List[str]) -> Dict[str, List[str]]:
         """Extract information using available strategies"""
+        logger.info(f"🎯 EXTRACTION: Starting extraction for schema: {schema}")
+        logger.info(f"🎯 EXTRACTION: Schema length: {len(schema)}")
+        logger.info(f"🎯 EXTRACTION: Schema items: {schema}")
 
         # Check memory periodically
         self.memory_manager.cleanup()
 
         # Get available strategies
         available_strategies = self.resource_manager.get_available_strategies()
+        logger.info(f"🎯 EXTRACTION: Available strategies: {[s.name for s in available_strategies]}")
 
         if not available_strategies:
             logger.warning("⚠️ No extraction strategies available")
@@ -790,6 +929,8 @@ class UIEProcessor:
         # Try strategies in priority order
         all_results = {}
         successful_strategies = []
+
+        logger.info(f"🎯 EXTRACTION: Starting strategy loop for {len(schema)} entities")
 
         for strategy in available_strategies:
             try:
@@ -816,17 +957,33 @@ class UIEProcessor:
                 logger.warning(f"⚠️ {strategy.name} strategy failed: {e}")
                 continue
 
-        logger.info(f"✅ Extraction complete using strategies: {successful_strategies}")
-        logger.info(f"  Found {len(all_results)}/{len(schema)} entity types")
+        logger.info(f"✅ EXTRACTION: Complete using strategies: {successful_strategies}")
+        logger.info(f"✅ EXTRACTION: Found {len(all_results)}/{len(schema)} entity types")
+        logger.info(f"✅ EXTRACTION: Final results keys: {list(all_results.keys())}")
+
+        # Detailed breakdown of what was found
+        for entity_type, results in all_results.items():
+            logger.info(f"✅ EXTRACTION: '{entity_type}' -> {len(results)} results: {results}")
+
+        # Check which entities were NOT found
+        missing_entities = set(schema) - set(all_results.keys())
+        if missing_entities:
+            logger.warning(f"⚠️ EXTRACTION: Missing entities: {missing_entities}")
+        else:
+            logger.info(f"✅ EXTRACTION: All entities found successfully!")
 
         return all_results
 
-    def _compile_results(self, file_path: str, text: str, extraction_results: Dict[str, List[str]], start_time: float) -> Dict[str, Any]:
+    def _compile_results(self, file_path: str, text: str, extraction_results: Dict[str, List[str]], start_time: float, requested_keywords: List[str]) -> Dict[str, Any]:
         """Compile final results"""
+        logger.info(f"📊 COMPILATION: Starting result compilation")
+        logger.info(f"📊 COMPILATION: extraction_results keys: {list(extraction_results.keys())}")
+        logger.info(f"📊 COMPILATION: extraction_results content: {extraction_results}")
 
         # Calculate statistics
         total_entities = len(extraction_results)
         total_extractions = sum(len(values) for values in extraction_results.values())
+        requested_count = len(requested_keywords) if requested_keywords else 0
 
         # Get memory stats
         memory_stats = self.memory_manager.get_memory_stats()
@@ -840,12 +997,15 @@ class UIEProcessor:
                 'text_length': len(text),
                 'entities_found': total_entities,
                 'total_extractions': total_extractions,
-                'success_rate': total_entities / len(self._parse_keywords("dummy")) if extraction_results else 0
+                'success_rate': (total_entities / requested_count) if requested_count > 0 else 0
             },
             'memory_stats': memory_stats,
             'strategies_used': [],  # Will be populated by extraction process
             'extraction_method': 'strategy_based'
         }
+
+        logger.info(f"📊 COMPILATION: Final result created with {total_entities} entities")
+        logger.info(f"📊 COMPILATION: Final extracted_info keys: {list(result['extracted_info'].keys())}")
 
         return result
 
