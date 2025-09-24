@@ -63,13 +63,13 @@ conda activate paddle-doc
 
 3. **Install dependencies**
 ```bash
-pip install -r config/requirements.txt
+pip install -r requirements.txt
 ```
 
 4. **Run the application**
 ```bash
 # Start the Flask web server
-python src/app/main.py
+python run.py
 
 # Access the web interface
 # Open browser to: http://localhost:9090
@@ -105,27 +105,24 @@ print(result['confidence_scores'])
 ```
 paddle-document-processor/
 ├── src/                          # Source code
-│   ├── app/                      # Flask web application
-│   │   ├── main.py              # Main Flask application
-│   │   ├── routes/              # API routes
-│   │   └── templates/           # HTML templates
+│   ├── blueprints/               # Flask blueprints
+│   │   ├── file_processor/
+│   │   └── text_summarizer/
 │   ├── core/                     # Core processing modules
 │   │   └── uie_new.py           # UIE extraction engine
 │   └── utils/                    # Utility functions
-├── config/                       # Configuration files
-│   ├── requirements.txt         # Python dependencies
-│   └── requirements_new.txt     # Updated dependencies
+│   └── app.py                    # Flask app factory
 ├── data/                         # Data directory
 │   └── samples/                 # Sample documents
 ├── docs/                         # Documentation
-│   ├── PROJECT_STRUCTURE.md     # Architecture documentation
-│   ├── UIE_DIAGNOSTIC_REPORT.md # Technical diagnostics
-│   └── implementation_guide.md  # Implementation details
+├── reports/                      # Project reports and summaries
+├── results/                      # Output files
 ├── tests/                        # Test suite
-│   └── test_uie_diagnostic.py   # UIE functionality tests
 ├── logs/                         # Log files
+├── templates/                    # HTML templates
 ├── uploads/                      # Upload directory (runtime)
-└── results/                      # Processing results (runtime)
+├── run.py                        # Main application entry point
+└── requirements.txt              # Python dependencies
 ```
 
 ## 🔧 Configuration
@@ -235,7 +232,7 @@ export PADDLE_MAX_WORKERS=4
 # Enable debug logging
 export FLASK_DEBUG=1
 export PADDLE_DEBUG=1
-python src/app/main.py
+python run.py
 ```
 
 ## 🤝 Contributing
@@ -243,7 +240,7 @@ python src/app/main.py
 ### Development Setup
 ```bash
 # Install development dependencies
-pip install -r config/requirements.txt
+pip install -r requirements.txt
 pip install pytest black flake8 mypy
 
 # Run tests

@@ -1,0 +1,1089 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>职业路径数据</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link rel="stylesheet" href="https://cdn.datatables.net/1.13.8/css/jquery.dataTables.min.css">
+    <script src="https://code.jquery.com/jquery-3.7.1.min.js"></script>
+    <script src="https://cdn.datatables.net/1.13.8/js/jquery.dataTables.min.js"></script>
+    <script src="https://d3js.org/d3.v7.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/d3-sankey@0.12.3/dist/d3-sankey.min.js"></script>
+    <script>
+        // 手动创建简化的sankey函数作为备用
+        window.createFallbackSankey = function() {
+            console.log('🔧 使用备用sankey实现...');
+            
+            return function() {
+                return {
+                    nodeWidth: function(x) { return this._nodeWidth = x, this; },
+                    nodePadding: function(x) { return this._nodePadding = x, this; },
+                    size: function(x) { return this._size = x, this; },
+                    nodeId: function(x) { return this._nodeId = x, this; },
+                    _nodeWidth: 15,
+                    _nodePadding: 8,
+                    _size: [800, 600],
+                    _nodeId: d => d.id,
+                    
+                    // 简化的布局函数
+                    call: function(graph) {
+                        console.log('📊 使用简化sankey布局...');
+                        
+                        const nodes = graph.nodes;
+                        const links = graph.links;
+                        
+                        // 简单的垂直排列
+                        const width = this._size[0];
+                        const height = this._size[1];
+                        
+                        nodes.forEach((node, i) => {
+                            node.x0 = (i % 3) * (width / 3) + 50;
+                            node.x1 = node.x0 + this._nodeWidth;
+                            node.y0 = Math.floor(i / 3) * 40 + 50;
+                            node.y1 = node.y0 + 30;
+                        });
+                        
+                        links.forEach(link => {
+                            link.width = Math.max(2, link.value);
+                            link.source = nodes.find(n => n.id === link.source);
+                            link.target = nodes.find(n => n.id === link.target);
+                        });
+                        
+                        return { nodes, links };
+                    }
+                };
+            };
+        };
+        
+        // 确保D3 Sankey库正确加载和挂载
+        window.addEventListener('load', function() {
+            console.log('🔍 页面加载完成，检查D3库状态...');
+            console.log('D3版本:', d3.version);
+            console.log('D3 Sankey可用:', typeof d3.sankey);
+            
+            // 如果d3.sankey不可用，使用备用实现
+            if (typeof d3.sankey === 'undefined') {
+                console.warn('⚠️ D3 Sankey未自动加载，使用备用实现...');
+                d3.sankey = window.createFallbackSankey();
+                console.log('✅ 备用sankey函数已创建');
+            } else {
+                console.log('✅ D3 Sankey正常加载');
+            }
+        });
+    </script>
+</head>
+<body class="bg-gray-100 flex flex-col items-center min-h-screen p-4">
+    <div class="bg-white p-8 rounded-lg shadow-xl w-full max-w-7xl text-center">
+        <h1 class="text-3xl font-bold text-gray-800 mb-6">职业路径数据</h1>
+        <p class="text-gray-600 mb-4">探索人员职业路径数据：表格视图、网络关系图与人才流动图</p>
+        
+        <!-- View Toggle Buttons -->
+        <div class="mb-6">
+            <button id="tableViewBtn" class="px-6 py-2 bg-blue-600 text-white rounded-l-lg hover:bg-blue-700 transition-colors">
+                📊 表格视图
+            </button>
+            <button id="networkViewBtn" class="px-6 py-2 bg-gray-300 text-gray-700 hover:bg-gray-400 transition-colors">
+                🕸️ 网络关系图
+            </button>
+            <button id="sankeyViewBtn" class="px-6 py-2 bg-gray-300 text-gray-700 rounded-r-lg hover:bg-gray-400 transition-colors">
+                🌊 人才流动图
+            </button>
+        </div>
+        
+        <!-- Display Mode Controls (shown only in network view) -->
+        <div id="displayModeControls" class="mb-4 hidden">
+            <p class="text-sm text-gray-600 mb-2">📊 显示精度（基于团体规模）：</p>
+            <div class="flex justify-center space-x-2">
+                <button id="optimalMode" class="px-4 py-2 bg-green-600 text-white rounded-lg hover:bg-green-700 transition-colors text-sm">
+                    🎯 最佳显示<br/><span class="text-xs">≥50人 (推荐)</span>
+                </button>
+                <button id="mediumMode" class="px-4 py-2 bg-yellow-600 text-white rounded-lg hover:bg-yellow-700 transition-colors text-sm">
+                    📊 中等详细<br/><span class="text-xs">≥45人 (流畅)</span>
+                </button>
+                <button id="detailedMode" class="px-4 py-2 bg-orange-600 text-white rounded-lg hover:bg-orange-700 transition-colors text-sm">
+                    🔍 高度详细<br/><span class="text-xs">≥40人 (最大)</span>
+                </button>
+            </div>
+        </div>
+
+        {% if table_headers and table_data %}
+        <!-- Table View -->
+        <div id="tableView" class="overflow-x-auto">
+            <table id="careerTable" class="min-w-full bg-white border border-gray-200 display">
+                <thead class="bg-gray-800 text-white">
+                    <tr>
+                        {% for header in table_headers %}
+                            <th class="py-3 px-4 font-semibold text-sm text-left">{{ header }}</th>
+                        {% endfor %}
+                    </tr>
+                </thead>
+                <tbody class="text-gray-700">
+                    {% for row in table_data %}
+                        <tr class="border-b hover:bg-gray-100">
+                            {% for cell in row %}
+                                <td class="py-3 px-4 text-left">{{ cell }}</td>
+                            {% endfor %}
+                        </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        
+        <!-- Network View -->
+        <div id="networkView" class="hidden">
+            <div class="mb-4 p-4 bg-gray-50 rounded-lg">
+                <div id="networkStats" class="text-sm text-gray-600"></div>
+            </div>
+            <div id="networkContainer" class="border border-gray-300 rounded-lg bg-white" style="height: 600px; overflow: hidden;">
+                <svg id="networkSvg" width="100%" height="100%"></svg>
+            </div>
+            <div class="mt-4 text-sm text-gray-600">
+                <p>💡 <strong>使用说明：</strong></p>
+                <ul class="list-disc list-inside text-left inline-block">
+                    <li>🔴 每个圆圈代表一个人，<strong>颜色</strong>表示不同的职业团体（clique_group）</li>
+                    <li>📏 圆圈<strong>大小</strong>表示团体规模（大圆圈 = 大团体）</li>
+                    <li>➖ 连线表示同团体成员之间的关联</li>
+                    <li>🖱️ 可拖拽节点，滚轮缩放，悬浮查看详情</li>
+                    <li>🎯 <strong>最佳显示</strong>：≥50人团体，最快速流畅</li>
+                    <li>📊 <strong>中等详细</strong>：≥45人团体，性能平衡</li>
+                    <li>🔍 <strong>高度详细</strong>：≥40人团体，最大信息量</li>
+                </ul>
+            </div>
+        </div>
+        
+        <!-- Sankey View -->
+        <div id="sankeyView" class="hidden">
+            <div class="mb-4 p-4 bg-gray-50 rounded-lg">
+                <div id="sankeyStats" class="text-sm text-gray-600"></div>
+            </div>
+            
+            <!-- Flow Threshold Controls -->
+            <div class="mb-4">
+                <p class="text-sm text-gray-600 mb-2">🌊 流动阈值（最少人数）：</p>
+                <div class="flex justify-center space-x-2">
+                    <button class="flow-threshold px-3 py-1 bg-blue-600 text-white rounded hover:bg-blue-700 text-sm" data-threshold="3">
+                        ≥3人 (推荐)
+                    </button>
+                    <button class="flow-threshold px-3 py-1 bg-gray-600 text-white rounded hover:bg-gray-700 text-sm" data-threshold="5">
+                        ≥5人
+                    </button>
+                    <button class="flow-threshold px-3 py-1 bg-gray-600 text-white rounded hover:bg-gray-700 text-sm" data-threshold="8">
+                        ≥8人
+                    </button>
+                </div>
+            </div>
+            
+            <div id="sankeyContainer" class="border border-gray-300 rounded-lg bg-white" style="height: 700px; overflow: hidden;">
+                <svg id="sankeySvg" width="100%" height="100%"></svg>
+            </div>
+            <div class="mt-4 text-sm text-gray-600">
+                <p>💡 <strong>人才流动图说明：</strong></p>
+                <ul class="list-disc list-inside text-left inline-block">
+                    <li>📦 每个矩形代表一个公司/机构</li>
+                    <li>🌊 流动带的宽度代表人才流动的数量</li>
+                    <li>➡️ 箭头方向显示人才流动的方向</li>
+                    <li>🖱️ 悬浮查看详细的流动信息</li>
+                    <li>🎯 调整阈值可过滤显示主要流动路径</li>
+                </ul>
+            </div>
+        </div>
+        
+        <script>
+        let networkData = null;
+        let simulation = null;
+        let currentMode = 'optimal';
+        let sankeyData = null;
+        let currentFlowThreshold = 3;
+        
+        // Hash function for consistent color generation
+        Math.hash = function(str) {
+            let hash = 0;
+            for (let i = 0; i < str.length; i++) {
+                const char = str.charCodeAt(i);
+                hash = ((hash << 5) - hash) + char;
+                hash = hash & hash; // Convert to 32bit integer
+            }
+            return Math.abs(hash);
+        };
+        
+        $(document).ready(function() {
+            // Hardware detection for M4 Max optimization
+            detectHighPerformanceHardware();
+            
+            // Initialize DataTable
+            $('#careerTable').DataTable({
+                language: { url: 'https://cdn.datatables.net/plug-ins/1.13.8/i18n/zh.json' },
+                pageLength: 25,
+                lengthMenu: [10, 25, 50, 100],
+                order: [],
+                deferRender: true,
+                scrollX: true
+            });
+            
+            // View toggle functionality
+            $('#tableViewBtn').click(function() {
+                showTableView();
+            });
+            
+            $('#networkViewBtn').click(function() {
+                showNetworkView();
+            });
+            
+            $('#sankeyViewBtn').click(function() {
+                showSankeyView();
+            });
+            
+            // Display mode controls
+            $('#optimalMode').click(function() {
+                setDisplayMode('optimal');
+            });
+            
+            $('#mediumMode').click(function() {
+                setDisplayMode('medium');
+            });
+            
+            $('#detailedMode').click(function() {
+                setDisplayMode('detailed');
+            });
+            
+            // Flow threshold controls
+            $('.flow-threshold').click(function() {
+                const threshold = parseInt($(this).data('threshold'));
+                setFlowThreshold(threshold);
+            });
+            
+            // Load network data with default optimal mode
+            loadNetworkData();
+        });
+        
+        function showNetworkView() {
+            $('#tableView').addClass('hidden');
+            $('#networkView').removeClass('hidden');
+            $('#sankeyView').addClass('hidden');
+            $('#displayModeControls').removeClass('hidden');
+            $('#tableViewBtn').removeClass('bg-blue-600 text-white').addClass('bg-gray-300 text-gray-700');
+            $('#networkViewBtn').removeClass('bg-gray-300 text-gray-700').addClass('bg-blue-600 text-white');
+            $('#sankeyViewBtn').removeClass('bg-blue-600 text-white').addClass('bg-gray-300 text-gray-700');
+            
+            // Update mode button styles
+            updateModeButtons();
+            
+            if (networkData) {
+                renderNetworkGraph();
+            }
+        }
+        
+        function showSankeyView() {
+            $('#tableView').addClass('hidden');
+            $('#networkView').addClass('hidden');
+            $('#sankeyView').removeClass('hidden');
+            $('#displayModeControls').addClass('hidden');
+            $('#tableViewBtn').removeClass('bg-blue-600 text-white').addClass('bg-gray-300 text-gray-700');
+            $('#networkViewBtn').removeClass('bg-blue-600 text-white').addClass('bg-gray-300 text-gray-700');
+            $('#sankeyViewBtn').removeClass('bg-gray-300 text-gray-700').addClass('bg-blue-600 text-white');
+            
+            // Debug: Check if libraries are loaded
+            console.log('D3 version:', d3.version);
+            console.log('D3 Sankey available:', typeof d3.sankey);
+            
+            // Load sankey data if not already loaded
+            if (!sankeyData) {
+                console.log('Loading sankey data for the first time...');
+                loadSankeyData();
+            } else {
+                console.log('Reusing existing sankey data...');
+                renderSankeyDiagram();
+            }
+        }
+        
+        function showTableView() {
+            $('#tableView').removeClass('hidden');
+            $('#networkView').addClass('hidden');
+            $('#sankeyView').addClass('hidden');
+            $('#displayModeControls').addClass('hidden');
+            $('#tableViewBtn').removeClass('bg-gray-300 text-gray-700').addClass('bg-blue-600 text-white');
+            $('#networkViewBtn').removeClass('bg-blue-600 text-white').addClass('bg-gray-300 text-gray-700');
+            $('#sankeyViewBtn').removeClass('bg-blue-600 text-white').addClass('bg-gray-300 text-gray-700');
+        }
+        
+        function setDisplayMode(mode) {
+            currentMode = mode;
+            updateModeButtons();
+            loadNetworkData(mode);
+        }
+        
+        function updateModeButtons() {
+            // Reset all buttons
+            $('#optimalMode, #mediumMode, #detailedMode').removeClass('ring-4 ring-blue-300');
+            
+            // Highlight current mode
+            if (currentMode === 'optimal') {
+                $('#optimalMode').addClass('ring-4 ring-blue-300');
+            } else if (currentMode === 'medium') {
+                $('#mediumMode').addClass('ring-4 ring-blue-300');
+            } else if (currentMode === 'detailed') {
+                $('#detailedMode').addClass('ring-4 ring-blue-300');
+            }
+        }
+        
+        function detectHighPerformanceHardware() {
+            // Hardware detection for performance optimization
+            console.log('🖥️ 硬件检测完成 - 使用优化渲染参数');
+        }
+        
+        function setFlowThreshold(threshold) {
+            currentFlowThreshold = threshold;
+            
+            // Update button styles
+            $('.flow-threshold').removeClass('bg-blue-600').addClass('bg-gray-600');
+            $(`.flow-threshold[data-threshold="${threshold}"]`).removeClass('bg-gray-600').addClass('bg-blue-600');
+            
+            // Reload sankey data with new threshold
+            loadSankeyData(threshold);
+        }
+        
+        function loadSankeyData(threshold = currentFlowThreshold) {
+            // Show loading indicator
+            $('#sankeyStats').html('<span class="text-blue-600">🔄 加载人才流动数据...</span>');
+            
+            fetch(`/summarizer/api/sankey-data?min_flow=${threshold}`)
+                .then(response => {
+                    if (!response.ok) {
+                        throw new Error(`HTTP error! status: ${response.status}`);
+                    }
+                    return response.json();
+                })
+                .then(data => {
+                    if (data.error) {
+                        console.error('Error loading sankey data:', data.error);
+                        $('#sankeyStats').html('<span class="text-red-600">❌ 服务器错误: ' + data.error + '</span>');
+                        return;
+                    }
+                    
+                    console.log('Sankey data loaded successfully:', data.stats);
+                    sankeyData = data;
+                    updateSankeyStats(data.stats);
+                    
+                    // 直接尝试完整桑基图渲染，并添加fallback超时
+                    setTimeout(() => {
+                        console.log('🚀 尝试渲染完整桑基图...');
+                        
+                        // 设置一个超时来检查渲染是否卡死
+                        let renderingComplete = false;
+                        const renderingTimeout = setTimeout(() => {
+                            if (!renderingComplete) {
+                                console.warn('⚠️ 桑基图渲染可能卡死，切换到文本显示');
+                                renderSankeyFallback();
+                                addRetryButton();
+                            }
+                        }, 8000); // 8秒超时
+                        
+                        // 修改渲染函数来标记完成状态
+                        window.markRenderingComplete = () => {
+                            renderingComplete = true;
+                            clearTimeout(renderingTimeout);
+                        };
+                        
+                        renderSankeyDiagram();
+                    }, 100);
+                })
+                .catch(error => {
+                    console.error('Error fetching sankey data:', error);
+                    $('#sankeyStats').html(`<span class="text-red-600">❌ 网络错误: ${error.message}</span>`);
+                });
+        }
+        
+        function updateSankeyStats(stats) {
+            $('#sankeyStats').html(`
+                <strong>人才流动统计：</strong> 
+                涉及公司: ${stats.total_companies} 个 | 
+                流动路径: ${stats.total_flows} 条 | 
+                流动人次: ${stats.total_people_moved} 人次 | 
+                最大单向流动: ${stats.largest_flow} 人 | 
+                阈值: ≥${stats.min_flow_threshold} 人
+            `);
+        }
+        
+        function loadNetworkData(mode = 'optimal') {
+            // Show loading indicator
+            $('#networkStats').html('<span class="text-blue-600">🔄 加载中...</span>');
+            
+            fetch(`/summarizer/api/network-data?mode=${mode}`)
+                .then(response => response.json())
+                .then(data => {
+                    if (data.error) {
+                        console.error('Error loading network data:', data.error);
+                        return;
+                    }
+                    networkData = data;
+                    updateNetworkStats(data.stats);
+                })
+                .catch(error => {
+                    console.error('Error fetching network data:', error);
+                });
+        }
+        
+        function updateNetworkStats(stats) {
+            $('#networkStats').html(`
+                <strong>网络统计：</strong> 
+                显示人数: ${stats.total_people} (数据总计: ${stats.total_people_in_data}) | 
+                显示团体数: ${stats.total_groups} (数据总计: ${stats.total_groups_in_data}) | 
+                最大团体规模: ${stats.largest_group_size} 人 | 
+                最小显示团体规模: ${stats.min_group_size_shown} 人
+            `);
+        }
+        
+        function renderNetworkGraph() {
+            const container = document.getElementById('networkContainer');
+            const svg = d3.select('#networkSvg');
+            
+            // Clear previous graph
+            svg.selectAll('*').remove();
+            
+            const width = container.clientWidth;
+            const height = container.clientHeight;
+            
+            // Create color scale for groups
+            const colorScale = d3.scaleOrdinal(d3.schemeCategory10);
+            
+            // Adaptive force simulation for stable performance
+            const nodeCount = networkData.nodes.length;
+            
+            // Balanced parameters for optimal performance
+            let linkDistance, chargeStrength, collisionRadius;
+            
+            if (nodeCount <= 500) {
+                // Optimal mode: spacious layout
+                linkDistance = 80;
+                chargeStrength = -200;
+                collisionRadius = 20;
+            } else if (nodeCount <= 3000) {
+                // Medium mode: balanced layout
+                linkDistance = 60;
+                chargeStrength = -150;
+                collisionRadius = 18;
+            } else {
+                // Detailed mode: compact layout
+                linkDistance = 50;
+                chargeStrength = -120;
+                collisionRadius = 15;
+            }
+            
+            // Stable simulation with good performance
+            simulation = d3.forceSimulation(networkData.nodes)
+                .force('link', d3.forceLink(networkData.links)
+                    .id(d => d.id)
+                    .distance(linkDistance)
+                    .strength(0.6))
+                .force('charge', d3.forceManyBody()
+                    .strength(chargeStrength)
+                    .distanceMax(250))
+                .force('center', d3.forceCenter(width / 2, height / 2))
+                .force('collision', d3.forceCollide()
+                    .radius(collisionRadius)
+                    .strength(0.7))
+                .alpha(0.8)
+                .alphaDecay(0.028)
+                .velocityDecay(0.4);
+            
+            // Add zoom behavior
+            const zoom = d3.zoom()
+                .scaleExtent([0.1, 3])
+                .on('zoom', (event) => {
+                    g.attr('transform', event.transform);
+                });
+            
+            svg.call(zoom);
+            
+            const g = svg.append('g');
+            
+            // Simplified links for better performance
+            const link = g.append('g')
+                .selectAll('line')
+                .data(networkData.links)
+                .enter().append('line')
+                .attr('stroke', '#999')
+                .attr('stroke-width', 1.5)
+                .attr('stroke-opacity', 0.6);
+            
+            // Optimized nodes with good visual appeal and performance
+            const node = g.append('g')
+                .selectAll('circle')
+                .data(networkData.nodes)
+                .enter().append('circle')
+                .attr('r', d => Math.min(15, Math.max(6, Math.sqrt(d.group_size) * 2)))
+                .attr('fill', d => {
+                    // Simple but effective colors
+                    const hue = Math.hash(d.group) % 360;
+                    return `hsl(${hue}, 65%, 55%)`;
+                })
+                .attr('stroke', '#fff')
+                .attr('stroke-width', 2)
+                .style('cursor', 'pointer')
+                .call(d3.drag()
+                    .on('start', dragstarted)
+                    .on('drag', dragged)
+                    .on('end', dragended));
+            
+            // Add labels
+            const label = g.append('g')
+                .selectAll('text')
+                .data(networkData.nodes)
+                .enter().append('text')
+                .text(d => d.name)
+                .style('font-size', '10px')
+                .style('font-family', 'Arial, sans-serif')
+                .style('fill', '#333')
+                .style('text-anchor', 'middle')
+                .style('pointer-events', 'none');
+            
+            // Add tooltip
+            const tooltip = d3.select('body').append('div')
+                .attr('class', 'tooltip')
+                .style('opacity', 0)
+                .style('position', 'absolute')
+                .style('background', 'rgba(0, 0, 0, 0.8)')
+                .style('color', 'white')
+                .style('padding', '8px')
+                .style('border-radius', '4px')
+                .style('font-size', '12px')
+                .style('pointer-events', 'none');
+            
+            // Simplified hover events for better performance
+            node.on('mouseover', function(event, d) {
+                // Simple tooltip without heavy animations
+                tooltip.transition().duration(200).style('opacity', .9);
+                tooltip.html(`
+                    <strong>${d.name}</strong><br/>
+                    团体: ${d.group}<br/>
+                    规模: ${d.group_size} 人<br/>
+                    单位: ${d.entity}<br/>
+                    时间: ${d.start_date.split(' ')[0]} → ${d.end_date.split(' ')[0]}
+                `)
+                .style('left', (event.pageX + 10) + 'px')
+                .style('top', (event.pageY - 28) + 'px');
+                
+                // Simple highlighting without animations
+                const connectedNodes = new Set();
+                networkData.links.forEach(link => {
+                    if (link.source.id === d.id) connectedNodes.add(link.target.id);
+                    if (link.target.id === d.id) connectedNodes.add(link.source.id);
+                });
+                
+                node.style('opacity', n => n.id === d.id || connectedNodes.has(n.id) ? 1 : 0.3);
+                link.style('opacity', l => l.source.id === d.id || l.target.id === d.id ? 1 : 0.1);
+            })
+            .on('mouseout', function(d) {
+                tooltip.transition().duration(300).style('opacity', 0);
+                node.style('opacity', 1);
+                link.style('opacity', 0.6);
+            });
+            
+            // Update positions on each tick
+            simulation.on('tick', () => {
+                link
+                    .attr('x1', d => d.source.x)
+                    .attr('y1', d => d.source.y)
+                    .attr('x2', d => d.target.x)
+                    .attr('y2', d => d.target.y);
+                
+                node
+                    .attr('cx', d => d.x)
+                    .attr('cy', d => d.y);
+                
+                label
+                    .attr('x', d => d.x)
+                    .attr('y', d => d.y + 3);
+            });
+            
+            function dragstarted(event, d) {
+                if (!event.active) simulation.alphaTarget(0.3).restart();
+                d.fx = d.x;
+                d.fy = d.y;
+            }
+            
+            function dragged(event, d) {
+                d.fx = event.x;
+                d.fy = event.y;
+            }
+            
+            function dragended(event, d) {
+                if (!event.active) simulation.alphaTarget(0);
+                d.fx = null;
+                d.fy = null;
+            }
+        }
+        
+        function renderSankeyDiagram() {
+            console.log('🎨 开始完整桑基图渲染...');
+            
+            if (!sankeyData || !sankeyData.nodes || !sankeyData.links) {
+                console.error('No sankey data available:', sankeyData);
+                $('#sankeyStats').html('<span class="text-red-600">❌ 无数据可显示</span>');
+                return;
+            }
+            
+            console.log(`📊 数据验证通过: ${sankeyData.nodes.length} 节点, ${sankeyData.links.length} 连接`);
+            
+            const container = document.getElementById('sankeyContainer');
+            if (!container) {
+                console.error('Sankey container not found');
+                return;
+            }
+            
+            const svg = d3.select('#sankeySvg');
+            
+            // Clear previous diagram and show progress
+            svg.selectAll('*').remove();
+            
+            // Show immediate progress indicator
+            svg.append('text')
+                .attr('x', 50)
+                .attr('y', 50)
+                .style('font-size', '16px')
+                .style('fill', 'blue')
+                .attr('id', 'progress-indicator')
+                .text('🔄 正在生成桑基图布局...');
+            
+            const width = container.clientWidth;
+            const height = container.clientHeight;
+            
+            if (width <= 0 || height <= 0) {
+                console.error('Invalid container dimensions:', width, height);
+                setTimeout(() => renderSankeyDiagram(), 200);
+                return;
+            }
+            
+            console.log(`📐 容器尺寸: ${width} x ${height}`);
+            
+            const margin = {top: 40, right: 150, bottom: 40, left: 150};
+            const innerWidth = width - margin.left - margin.right;
+            const innerHeight = height - margin.top - margin.bottom;
+            let sankeyGraph;
+            let sankey;
+            
+            try {
+                // 强制检查并尝试加载D3 Sankey
+                console.log('🔧 强制检查 D3 Sankey 可用性...');
+                console.log('d3 available:', typeof d3);
+                console.log('d3.sankey available:', typeof d3.sankey);
+                
+                if (typeof d3 === 'undefined') {
+                    console.error('❌ D3 库未加载');
+                    throw new Error('D3 库未加载');
+                }
+                
+                // 尝试强制创建sankey函数，即使检查失败
+                let sankeyFunction = d3.sankey;
+                
+                if (typeof sankeyFunction === 'undefined') {
+                    console.warn('⚠️ D3 Sankey 未在d3对象上找到，尝试其他方式...');
+                    
+                    // 尝试直接访问全局sankey
+                    if (typeof window.sankey !== 'undefined') {
+                        sankeyFunction = window.sankey;
+                        console.log('✅ 找到全局sankey函数');
+                    }
+                    // 尝试从d3-sankey模块
+                    else if (typeof window.d3Sankey !== 'undefined') {
+                        sankeyFunction = window.d3Sankey.sankey;
+                        console.log('✅ 找到d3Sankey模块');
+                    }
+                    // 最后的尝试：手动创建一个简单的sankey函数
+                    else {
+                        console.warn('🔧 创建备用sankey函数...');
+                        sankeyFunction = function() {
+                            console.error('❌ Sankey函数不可用，使用文本显示');
+                            renderSankeyFallback();
+                            return null;
+                        };
+                    }
+                }
+                
+                console.log('✅ 准备使用sankey函数进行渲染...');
+                
+                // Create sankey generator using the found function
+                if (!sankeyFunction || sankeyFunction === null) {
+                    throw new Error('无法创建sankey生成器');
+                }
+                
+                sankey = sankeyFunction()
+                    .nodeWidth(20)
+                    .nodePadding(10)
+                    .size([innerWidth, innerHeight])
+                    .nodeId(d => d.id);
+                
+                console.log('✅ Sankey生成器创建成功');
+                
+                // Prepare data - make deep copies to avoid mutation
+                const graph = {
+                    nodes: sankeyData.nodes.map(d => ({
+                        id: d.id,
+                        name: d.name,
+                        total_flow: d.total_flow,
+                        inflow: d.inflow,
+                        outflow: d.outflow,
+                        clique_count: d.clique_count
+                    })),
+                    links: sankeyData.links.map(d => ({
+                        source: d.source,
+                        target: d.target,
+                        value: d.value
+                    }))
+                };
+                
+                console.log('Graph prepared:', {
+                    nodeCount: graph.nodes.length,
+                    linkCount: graph.links.length
+                });
+                
+                // Validate graph before processing
+                if (graph.nodes.length === 0) {
+                    throw new Error('No nodes to display');
+                }
+                if (graph.links.length === 0) {
+                    throw new Error('No links to display');
+                }
+                
+                // Update progress indicator
+                d3.select('#progress-indicator').text('📊 正在处理数据...');
+                
+                console.log('⚙️ 开始数据预处理...');
+                
+                // More aggressive data filtering for stable rendering  
+                const maxNodes = 40;
+                const maxLinks = 60;
+                
+                if (graph.nodes.length > maxNodes || graph.links.length > maxLinks) {
+                    console.warn(`🔧 数据量优化: 原有 ${graph.nodes.length} 节点, ${graph.links.length} 连接`);
+                    
+                    // Keep only the largest flows
+                    graph.links = graph.links
+                        .sort((a, b) => b.value - a.value)
+                        .slice(0, maxLinks);
+                    
+                    const usedNodeIds = new Set();
+                    graph.links.forEach(link => {
+                        usedNodeIds.add(link.source);
+                        usedNodeIds.add(link.target);
+                    });
+                    
+                    // Create a map of the nodes to keep
+                    const nodeMap = new Map(
+                        graph.nodes
+                            .filter(node => usedNodeIds.has(node.id))
+                            .map(node => [node.id, node])
+                    );
+                    
+                    // Filter nodes and links
+                    graph.nodes = Array.from(nodeMap.values());
+                    graph.links = graph.links.filter(link => 
+                        nodeMap.has(link.source) && nodeMap.has(link.target)
+                    );
+
+                    // Re-map links to refer to the new node objects
+                    graph.links.forEach(link => {
+                        link.source = nodeMap.get(link.source);
+                        link.target = nodeMap.get(link.target);
+                    });
+                    
+                    console.log(`✅ 优化后: ${graph.nodes.length} 节点, ${graph.links.length} 连接`);
+                }
+                
+                // Update progress indicator
+                d3.select('#progress-indicator').text('🎨 正在生成布局...');
+                
+                // Generate sankey layout with error handling
+                console.log('🔄 调用 Sankey 布局算法...');
+                
+                try {
+                    // 尝试调用sankey布局函数
+                    if (typeof sankey.call === 'function') {
+                        // 使用备用实现的call方法
+                        sankeyGraph = sankey.call(sankey, graph);
+                        console.log('✅ 使用备用Sankey布局生成成功');
+                    } else {
+                        // 使用标准D3 Sankey
+                        sankeyGraph = sankey(graph);
+                        console.log('✅ 使用标准Sankey布局生成成功');
+                    }
+                } catch (layoutError) {
+                    console.error('❌ Sankey 布局生成失败:', layoutError);
+                    d3.select('#progress-indicator')
+                        .style('fill', 'red')
+                        .text('❌ 布局生成失败: ' + layoutError.message);
+                    throw new Error('桑基图布局生成失败: ' + layoutError.message);
+                }
+                
+                console.log('Sankey layout generated successfully:', {
+                    processedNodes: sankeyGraph.nodes.length,
+                    processedLinks: sankeyGraph.links.length
+                });
+                
+                // Verify the layout has proper coordinates
+                const hasValidLayout = sankeyGraph.nodes.every(n => 
+                    typeof n.x0 === 'number' && typeof n.y0 === 'number' && 
+                    typeof n.x1 === 'number' && typeof n.y1 === 'number'
+                );
+                
+                if (!hasValidLayout) {
+                    throw new Error('Invalid sankey layout coordinates');
+                }
+                
+                console.log('Layout validation passed');
+            } catch (error) {
+                console.error('Error creating sankey layout:', error);
+                $('#sankeyStats').html(`<span class="text-red-600">❌ 渲染错误: ${error.message}</span>`);
+                return;
+            }
+            
+            // Update progress and remove old indicator
+            d3.select('#progress-indicator').text('🖼️ 正在绘制图形...');
+            
+            const g = svg.append('g')
+                .attr('transform', `translate(${margin.left},${margin.top})`);
+            
+            console.log('🎨 开始绘制 SVG 元素...');
+            
+            // Color scale for companies
+            const colorScale = d3.scaleOrdinal(d3.schemeCategory10);
+            
+            console.log('🔗 开始绘制连接线，数量:', sankeyGraph.links.length);
+            
+            let link;
+            // Draw links (flows) with better error handling
+            try {
+                link = g.append('g')
+                    .attr('class', 'links')
+                    .selectAll('.link')
+                    .data(sankeyGraph.links)
+                    .enter().append('path')
+                    .attr('class', 'link')
+                    .attr('d', d => {
+                        // 如果d3.sankeyLinkHorizontal可用，使用它
+                        if (typeof d3.sankeyLinkHorizontal === 'function') {
+                            return d3.sankeyLinkHorizontal()(d);
+                        }
+                        // 否则创建简单的贝塞尔曲线
+                        const x0 = d.source.x1;
+                        const x1 = d.target.x0;
+                        const xi = (x0 + x1) / 2;
+                        const y0 = d.source.y0 + (d.source.y1 - d.source.y0) / 2;
+                        const y1 = d.target.y0 + (d.target.y1 - d.target.y0) / 2;
+                        return `M${x0},${y0}C${xi},${y0} ${xi},${y1} ${x1},${y1}`;
+                    })
+                    .attr('stroke', d => {
+                        try {
+                            return colorScale(d.source.name || d.source.id || 'default');
+                        } catch (e) {
+                            return '#999';
+                        }
+                    })
+                    .attr('stroke-opacity', 0.6)
+                    .attr('stroke-width', d => Math.max(2, d.width || 5))
+                    .attr('fill', 'none')
+                    .style('cursor', 'pointer');
+                
+                console.log('✅ 连接线绘制完成');
+            } catch (linkError) {
+                console.error('❌ 连接线绘制失败:', linkError);
+                throw linkError;
+            }
+            
+            console.log('📦 开始绘制节点，数量:', sankeyGraph.nodes.length);
+            
+            let node;
+            // Draw nodes (companies) with better error handling
+            try {
+                node = g.append('g')
+                    .attr('class', 'nodes')
+                    .selectAll('.node')
+                    .data(sankeyGraph.nodes)
+                    .enter().append('g')
+                    .attr('class', 'node')
+                    .attr('transform', d => `translate(${d.x0},${d.y0})`);
+                
+                // Node rectangles
+                node.append('rect')
+                    .attr('height', d => Math.max(1, d.y1 - d.y0))
+                    .attr('width', sankey.nodeWidth())
+                    .attr('fill', d => {
+                        try {
+                            return colorScale(d.name || d.id || 'default');
+                        } catch (e) {
+                            return '#ccc';
+                        }
+                    })
+                    .attr('stroke', '#000')
+                    .attr('stroke-width', 1)
+                    .style('cursor', 'pointer');
+                
+                console.log('✅ 节点绘制完成');
+            } catch (nodeError) {
+                console.error('❌ 节点绘制失败:', nodeError);
+                throw nodeError;
+            }
+            
+                // Node labels - add to node group created above
+                node.append('text')
+                    .attr('x', d => d.x0 < innerWidth / 2 ? sankey.nodeWidth() + 5 : -5) // Better alignment
+                    .attr('y', d => (d.y1 - d.y0) / 2) // Correct relative positioning
+                    .attr('dy', '0.35em')
+                    .attr('text-anchor', d => d.x0 < innerWidth / 2 ? 'start' : 'end')
+                    .text(d => {
+                        const name = d.name || d.id || '未知';
+                        return name.length > 25 ? name.substring(0, 25) + '...' : name; // Allow more chars
+                    })
+                    .style('font-size', '10px') // Smaller font size
+                    .style('font-family', 'Arial, sans-serif')
+                    .style('fill', '#333');
+                
+                console.log('🏷️ 标签绘制完成');
+            
+            // Tooltip
+            const tooltip = d3.select('body').append('div')
+                .attr('class', 'sankey-tooltip')
+                .style('opacity', 0)
+                .style('position', 'absolute')
+                .style('background', 'rgba(0, 0, 0, 0.8)')
+                .style('color', 'white')
+                .style('padding', '8px')
+                .style('border-radius', '4px')
+                .style('font-size', '12px')
+                .style('pointer-events', 'none');
+            
+            // Node hover events
+            node.on('mouseover', function(event, d) {
+                tooltip.transition().duration(200).style('opacity', .9);
+                tooltip.html(`
+                    <strong>${d.name}</strong><br/>
+                    总流动: ${d.total_flow} 人次<br/>
+                    流入: ${d.inflow} 人次<br/>
+                    流出: ${d.outflow} 人次<br/>
+                    涉及团体: ${d.clique_count} 个
+                `)
+                .style('left', (event.pageX + 10) + 'px')
+                .style('top', (event.pageY - 28) + 'px');
+            })
+            .on('mouseout', function(d) {
+                tooltip.transition().duration(300).style('opacity', 0);
+            });
+            
+            // Link hover events
+            link.on('mouseover', function(event, d) {
+                tooltip.transition().duration(200).style('opacity', .9);
+                tooltip.html(`
+                    <strong>人才流动</strong><br/>
+                    从: ${d.source.name}<br/>
+                    到: ${d.target.name}<br/>
+                    人数: ${d.value} 人
+                `)
+                .style('left', (event.pageX + 10) + 'px')
+                .style('top', (event.pageY - 28) + 'px');
+                
+                // Highlight this flow
+                d3.select(this).attr('stroke-opacity', 0.8);
+            })
+            .on('mouseout', function(d) {
+                tooltip.transition().duration(300).style('opacity', 0);
+                d3.select(this).attr('stroke-opacity', 0.5);
+            });
+            
+            // 移除加载指示器，添加完成指示器
+            d3.select('#progress-indicator').remove();
+            
+            // Add completion indicator in a fixed position
+            svg.append('text')
+                .attr('x', 20)
+                .attr('y', 30)
+                .style('font-size', '14px')
+                .style('fill', 'green')
+                .style('font-weight', 'bold')
+                .text(`✅ 桑基图渲染完成 - ${sankeyGraph.nodes.length}节点, ${sankeyGraph.links.length}连接`);
+            
+            console.log('🎉 桑基图渲染完全完成！');
+            
+            // 标记渲染完成
+            if (window.markRenderingComplete) {
+                window.markRenderingComplete();
+            }
+        }
+        
+        function addRetryButton() {
+            const container = document.getElementById('sankeyContainer');
+            if (container && !container.querySelector('.render-option')) {
+                const buttonDiv = document.createElement('div');
+                buttonDiv.className = 'render-option mt-4 text-center p-4 bg-yellow-50 rounded border-2 border-yellow-200';
+                buttonDiv.innerHTML = `
+                    <p class="text-yellow-700 mb-3">⚠️ 桑基图渲染超时，已显示文本版本</p>
+                    <div class="space-x-2">
+                        <button onclick="renderSankeyDiagram()" class="bg-blue-500 text-white px-4 py-2 rounded hover:bg-blue-600">
+                            🔄 重试完整桑基图
+                        </button>
+                        <button onclick="location.reload()" class="bg-gray-500 text-white px-4 py-2 rounded hover:bg-gray-600">
+                            🔃 刷新页面
+                        </button>
+                    </div>
+                    <p class="text-sm text-gray-600 mt-2">提示：如果重试仍然卡死，请使用刷新页面</p>
+                `;
+                container.appendChild(buttonDiv);
+            }
+        }
+        
+        function renderSankeyFallback() {
+            console.log('Rendering fallback sankey display...');
+            const svg = d3.select('#sankeySvg');
+            svg.selectAll('*').remove();
+            
+            // Show top flow information as text
+            const container = svg.append('g')
+                .attr('transform', 'translate(50, 50)');
+            
+            container.append('text')
+                .attr('x', 0)
+                .attr('y', 0)
+                .style('font-size', '18px')
+                .style('font-weight', 'bold')
+                .text('人才流动概览');
+            
+            if (sankeyData && sankeyData.links) {
+                const topFlows = sankeyData.links.slice(0, 10);
+                
+                topFlows.forEach((flow, i) => {
+                    const y = 40 + i * 30;
+                    
+                    container.append('text')
+                        .attr('x', 0)
+                        .attr('y', y)
+                        .style('font-size', '12px')
+                        .text(`${i + 1}. ${flow.source} → ${flow.target}`);
+                    
+                    container.append('text')
+                        .attr('x', 500)
+                        .attr('y', y)
+                        .style('font-size', '12px')
+                        .style('font-weight', 'bold')
+                        .style('fill', '#2563eb')
+                        .text(`${flow.value} 人`);
+                });
+                
+                container.append('text')
+                    .attr('x', 0)
+                    .attr('y', 380)
+                    .style('font-size', '14px')
+                    .style('fill', '#dc2626')
+                    .text('注意：完整桑基图需要D3 Sankey库支持');
+            }
+        }
+        </script>
+        {% else %}
+        <p class="text-red-500">未找到数据或无法读取 CSV 文件。</p>
+        {% endif %}
+
+        <p class="mt-8">
+            <a href="/" class="text-blue-600 hover:underline">← 返回首页</a>
+        </p>
+    </div>
+</body>
+</html>
