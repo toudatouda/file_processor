@@ -24,13 +24,13 @@ def create_app():
         """
         apps = [
             {
-                'name': 'File Processor',
-                'description': 'Extracts keywords from documents using UIE.',
+                'name': '文件处理器',
+                'description': '使用UIE从文档中提取关键词。',
                 'url': '/file_processor'
             },
             {
-                'name': 'Text Summarizer',
-                'description': 'A new app to summarize long texts.',
+                'name': '员工履历模型',
+                'description': '工作经历路径及工作环建模。',
                 'url': '/summarizer'
             }
         ]

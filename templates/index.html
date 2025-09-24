@@ -3,12 +3,17 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Application Portal</title>
+    <title>广智AI应用门户</title>
     <script src="https://cdn.tailwindcss.com"></script>
 </head>
 <body class="bg-gray-100">
     <div class="container mx-auto px-4 py-8">
-        <h1 class="text-4xl font-bold text-center text-gray-800 mb-8">Welcome to the App Portal</h1>
+        <header class="text-center mb-8">
+            <div class="flex justify-center items-center">
+                <img src="/file_processor/static/img/gtzn.png" alt="GTZN Logo" class="h-20 mr-6 rounded-lg">
+                <h1 class="text-5xl font-bold text-gray-800">广智AI应用门户</h1>
+            </div>
+        </header>
         
         <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
             {% for app in apps %}
@@ -20,7 +25,7 @@
             
             <!-- Placeholder for a new app -->
             <div class="p-6 bg-white rounded-lg border-2 border-dashed border-gray-300 text-center flex items-center justify-center">
-                <span class="text-gray-500">Add a new app here...</span>
+                <span class="text-gray-500">在此处添加新应用...</span>
             </div>
         </div>
     </div>

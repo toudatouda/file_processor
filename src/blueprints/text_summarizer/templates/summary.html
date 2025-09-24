@@ -141,7 +141,7 @@
             <div class="mt-4 text-sm text-gray-600">
                 <p>💡 <strong>使用说明：</strong></p>
                 <ul class="list-disc list-inside text-left inline-block">
-                    <li>🔴 每个圆圈代表一个人，<strong>颜色</strong>表示不同的职业团体（clique_group）</li>
+                    <li>🔴 每个圆圈代表一个人，<strong>颜色</strong>表示不同的职业团体（career_group）</li>
                     <li>📏 圆圈<strong>大小</strong>表示团体规模（大圆圈 = 大团体）</li>
                     <li>➖ 连线表示同团体成员之间的关联</li>
                     <li>🖱️ 可拖拽节点，滚轮缩放，悬浮查看详情</li>
@@ -724,7 +724,7 @@
                         total_flow: d.total_flow,
                         inflow: d.inflow,
                         outflow: d.outflow,
-                        clique_count: d.clique_count
+                        group_count: d.group_count
                     })),
                     links: sankeyData.links.map(d => ({
                         source: d.source,
@@ -961,7 +961,7 @@
                     总流动: ${d.total_flow} 人次<br/>
                     流入: ${d.inflow} 人次<br/>
                     流出: ${d.outflow} 人次<br/>
-                    涉及团体: ${d.clique_count} 个
+                    涉及团体: ${d.group_count} 个
                 `)
                 .style('left', (event.pageX + 10) + 'px')
                 .style('top', (event.pageY - 28) + 'px');

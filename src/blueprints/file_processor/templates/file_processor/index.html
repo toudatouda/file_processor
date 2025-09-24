@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>文件与关键词处理</title>
+    <title>信息智能提取器</title>
     <script src="https://cdn.tailwindcss.com"></script>
     <script src="https://unpkg.com/alpinejs" defer></script>
 </head>
@@ -11,7 +11,11 @@
 
     <div x-data="documentProcessor()" class="bg-white p-8 rounded-lg shadow-xl w-full max-w-2xl">
 
-        <h1 class="text-3xl font-bold text-center text-gray-800 mb-6">上传文件并输入关键词</h1>
+        <header class="text-center mb-6">
+            <div class="flex justify-center items-center">
+                <h1 class="text-3xl font-bold text-gray-800">上传文件并输入信息关键词</h1>
+            </div>
+        </header>
 
         <form @submit.prevent="submitForm">
             <div class="mb-4">

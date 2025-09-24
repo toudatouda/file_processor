@@ -22,7 +22,7 @@ def index():
 
     # Resolve CSV absolute path robustly
     csv_path = os.path.abspath(
-        os.path.join(os.path.dirname(__file__), '../../../data/clique_detection_results.csv')
+        os.path.join(os.path.dirname(__file__), '../../../data/group_detection_results.csv')
     )
 
     try:
@@ -72,7 +72,7 @@ def network_data():
     
     # Resolve CSV absolute path robustly
     csv_path = os.path.abspath(
-        os.path.join(os.path.dirname(__file__), '../../../data/clique_detection_results.csv')
+        os.path.join(os.path.dirname(__file__), '../../../data/group_detection_results.csv')
     )
     
     try:
@@ -83,7 +83,7 @@ def network_data():
             all_data = []
             for row in reader:
                 name = row.get('name', '').strip()
-                career_group = row.get('clique_group', '').strip()
+                career_group = row.get('career_group', '').strip()
                 similarity_group = row.get('similarity_group', '').strip()
                 entity = row.get('extracted_entity', '').strip()
                 
@@ -139,12 +139,12 @@ def network_data():
                         'group_size': large_groups[person['group']]
                     })
                     
-                    # Group people by clique_group for creating links
+                    # Group people by career_group for creating links
                     if person['group'] not in groups:
                         groups[person['group']] = []
                     groups[person['group']].append(person['name'])
     
-        # Create links within each career group (clique) - limit to avoid too many links
+        # Create links within each career group - limit to avoid too many links
         for group_id, members in groups.items():
             group_size = len(members)
             # For large groups, limit connections to avoid performance issues
@@ -203,7 +203,7 @@ def sankey_data():
     
     # Resolve CSV absolute path robustly
     csv_path = os.path.abspath(
-        os.path.join(os.path.dirname(__file__), '../../../data/clique_detection_results.csv')
+        os.path.join(os.path.dirname(__file__), '../../../data/group_detection_results.csv')
     )
     
     try:
@@ -221,7 +221,7 @@ def sankey_data():
                 company = row.get('extracted_entity', '').strip()
                 start_date = row.get('start_date', '').strip()
                 end_date = row.get('end_date', '').strip()
-                clique = row.get('clique_group', '').strip()
+                group = row.get('career_group', '').strip()
                 
                 if name and company and start_date:
                     try:
@@ -230,7 +230,7 @@ def sankey_data():
                             'company': company,
                             'start_date': start_datetime,
                             'end_date': end_date,
-                            'clique': clique
+                            'group': group
                         })
                     except:
                         pass
@@ -241,22 +241,22 @@ def sankey_data():
         
         # Calculate talent flows between companies
         flow_counts = collections.defaultdict(int)
-        company_stats = collections.defaultdict(lambda: {'in': 0, 'out': 0, 'cliques': set()})
+        company_stats = collections.defaultdict(lambda: {'in': 0, 'out': 0, 'groups': set()})
         
         for name, career in people_careers.items():
             if len(career) > 1:  # Only consider people with multiple jobs
                 for i in range(len(career) - 1):
                     from_company = career[i]['company']
                     to_company = career[i + 1]['company']
-                    from_clique = career[i]['clique']
-                    to_clique = career[i + 1]['clique']
+                    from_group = career[i]['group']
+                    to_group = career[i + 1]['group']
                     
                     if from_company != to_company:  # Actual flow between different companies
                         flow_counts[(from_company, to_company)] += 1
                         company_stats[from_company]['out'] += 1
-                        company_stats[from_company]['cliques'].add(from_clique)
+                        company_stats[from_company]['groups'].add(from_group)
                         company_stats[to_company]['in'] += 1
-                        company_stats[to_company]['cliques'].add(to_clique)
+                        company_stats[to_company]['groups'].add(to_group)
         
         # Remove circular flows to prevent Sankey diagram errors
         flows_to_remove = []
@@ -293,7 +293,7 @@ def sankey_data():
                 'total_flow': stats['in'] + stats['out'],
                 'inflow': stats['in'],
                 'outflow': stats['out'],
-                'clique_count': len(stats['cliques'])
+                'group_count': len(stats['groups'])
             })
         
         # Build links
